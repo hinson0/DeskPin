@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let restoreHotKeyDisplay = "⌃⌥⌘R"
     private let saveHotKeyDisplay = "⌃⌥⌘S"
     private static let baseIconSymbolConfig = NSImage.SymbolConfiguration(
-        pointSize: 12.5,
+        pointSize: 13.5,
         weight: .regular
     )
     private static let feedbackIconSymbolConfig = NSImage.SymbolConfiguration(
