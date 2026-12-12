@@ -1,0 +1,179 @@
+import AppKit
+import CoreGraphics
+
+/// Watches display configuration changes, screen lock/unlock, and Space switches,
+/// delegating orchestration decisions to `AutoRestoreCoordinator`.
+@MainActor
+final class DisplayChangeWatcher: NSObject {
+    typealias RestoreOutcome = (handled: Set<String>, allSaved: Set<String>)
+
+    private let displaySettleDelay: TimeInterval
+    private let unlockSettleDelay: TimeInterval
+    private let spaceSettleDelay: TimeInterval
+    private let isDisplayAutoRestoreEnabled: @MainActor () -> Bool
+    private let isSpaceAutoRestoreEnabled: @MainActor () -> Bool
+    private let onAction: @MainActor (AutoRestoreCoordinator.Action) -> RestoreOutcome
+
+    private var coordinator = AutoRestoreCoordinator()
+    private var displayTimer: Timer?
+    private var unlockTimer: Timer?
+    private var spaceTimer: Timer?
+    private var isObserving = false
+
+    init(
+        displaySettleDelay: TimeInterval = 1.5,
+        unlockSettleDelay: TimeInterval = 0.6,
+        spaceSettleDelay: TimeInterval = 0.35,
+        isDisplayAutoRestoreEnabled: @escaping @MainActor () -> Bool,
+        isSpaceAutoRestoreEnabled: @escaping @MainActor () -> Bool,
+        onAction: @escaping @MainActor (AutoRestoreCoordinator.Action) -> RestoreOutcome
+    ) {
+        self.displaySettleDelay = displaySettleDelay
+        self.unlockSettleDelay = unlockSettleDelay
+        self.spaceSettleDelay = spaceSettleDelay
+        self.isDisplayAutoRestoreEnabled = isDisplayAutoRestoreEnabled
+        self.isSpaceAutoRestoreEnabled = isSpaceAutoRestoreEnabled
+        self.onAction = onAction
+    }
+
+    func start() {
+        guard !isObserving else { return }
+        coordinator.setBaseline(
+            DisplayConfiguration.current().fingerprint,
+            isScreenLocked: Self.currentSessionScreenLocked()
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(screenParametersChanged(_:)),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(
+            self,
+            selector: #selector(screenLocked(_:)),
+            name: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil
+        )
+        dnc.addObserver(
+            self,
+            selector: #selector(screenUnlocked(_:)),
+            name: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil
+        )
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(activeSpaceChanged(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
+
+        isObserving = true
+    }
+
+    func stop() {
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+        let dnc = DistributedNotificationCenter.default()
+        dnc.removeObserver(self, name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
+        dnc.removeObserver(self, name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
+        NSWorkspace.shared.notificationCenter.removeObserver(
+            self,
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
+        displayTimer?.invalidate()
+        displayTimer = nil
+        unlockTimer?.invalidate()
+        unlockTimer = nil
+        spaceTimer?.invalidate()
+        spaceTimer = nil
+        isObserving = false
+    }
+
+    @objc private func screenParametersChanged(_ notification: Notification) {
+        displayTimer?.invalidate()
+        let timer = Timer(timeInterval: displaySettleDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.settleDisplayChange() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        displayTimer = timer
+    }
+
+    @objc private func screenLocked(_ notification: Notification) {
+        unlockTimer?.invalidate()
+        unlockTimer = nil
+        coordinator.screenDidLock()
+    }
+
+    @objc private func screenUnlocked(_ notification: Notification) {
+        unlockTimer?.invalidate()
+        let timer = Timer(timeInterval: unlockSettleDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.settleUnlock() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        unlockTimer = timer
+    }
+
+    @objc private func activeSpaceChanged(_ notification: Notification) {
+        spaceTimer?.invalidate()
+        let timer = Timer(timeInterval: spaceSettleDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.settleSpaceChange() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        spaceTimer = timer
+    }
+
+    private func settleDisplayChange() {
+        displayTimer = nil
+        let current = DisplayConfiguration.current().fingerprint
+        let locked = Self.currentSessionScreenLocked()
+        let action = coordinator.displayConfigurationSettled(
+            current: current,
+            autoRestoreEnabled: isDisplayAutoRestoreEnabled(),
+            screenLocked: locked
+        )
+        execute(action)
+    }
+
+    private func settleUnlock() {
+        unlockTimer = nil
+        let action = coordinator.screenDidUnlock(
+            autoRestoreEnabled: isDisplayAutoRestoreEnabled()
+        )
+        execute(action)
+    }
+
+    private func settleSpaceChange() {
+        spaceTimer = nil
+        let locked = Self.currentSessionScreenLocked()
+        let action = coordinator.activeSpaceDidChange(
+            spaceRestoreEnabled: isSpaceAutoRestoreEnabled(),
+            screenLocked: locked
+        )
+        execute(action)
+    }
+
+    private func execute(_ action: AutoRestoreCoordinator.Action) {
+        guard action != .none else { return }
+        let outcome = onAction(action)
+        coordinator.recordRestoredApps(
+            outcome.handled,
+            allSavedBundleIDs: outcome.allSaved.isEmpty ? nil : outcome.allSaved
+        )
+    }
+
+    private static func currentSessionScreenLocked() -> Bool {
+        guard let info = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let locked = info["CGSSessionScreenIsLocked"] as? Bool else {
+            return false
+        }
+        return locked
+    }
+}

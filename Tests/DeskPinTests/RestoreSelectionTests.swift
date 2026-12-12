@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
-@testable import Realign
+@testable import DeskPin
 
 /// Routing table for restore targets, using the probed display fixtures.
 @Suite("Restore selection")
@@ -191,13 +191,13 @@ struct RestoreSelectionTests {
 
     @Test func summaryNamesTargetWhenSet() {
         var report = RestoreReport(restored: 5, skipped: 1, failed: 0)
-        #expect(report.summary == "Restored 5, skipped 1, failed 0")
+        #expect(report.summary == "已恢复 5 个，跳过 1 个，失败 0 个")
         #expect(!report.applied)
         report.target = .multiDisplay
         #expect(report.applied)
-        #expect(report.summary == "Restored 5, skipped 1, failed 0 (multi-display layout)")
+        #expect(report.summary == "已恢复 5 个，跳过 1 个，失败 0 个（多屏布局）")
         report.target = .laptop
-        #expect(report.summary == "Restored 5, skipped 1, failed 0 (laptop layout)")
+        #expect(report.summary == "已恢复 5 个，跳过 1 个，失败 0 个（笔记本布局）")
     }
 
     @Test func builtInFallbackWarnsOncePerDisplay() {

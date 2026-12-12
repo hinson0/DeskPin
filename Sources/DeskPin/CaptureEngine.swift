@@ -7,9 +7,15 @@ enum CaptureError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noDisplays:
-            "No displays were found."
+            "未检测到可用显示器。"
         }
     }
+}
+
+struct CaptureSaveResult: Equatable, Sendable {
+    var capturedWindowCount: Int
+    var totalWindowCount: Int
+    var slot: SaveSlot
 }
 
 enum CaptureEngine {
@@ -52,19 +58,24 @@ enum CaptureEngine {
         )
     }
 
-    /// Routes the capture via `LayoutLibrary.store(_:for:)`. An unreadable
-    /// library aborts the save rather than being overwritten.
+    /// Incrementally merges the capture into `LayoutLibrary` by `bundleID`.
+    /// An unreadable library aborts the save rather than being overwritten.
     @MainActor
     @discardableResult
     static func captureAndSave(
         store: LayoutStore = LayoutStore()
-    ) throws -> (layout: Layout, slot: SaveSlot) {
+    ) throws -> CaptureSaveResult {
         let configuration = DisplayConfiguration.current()
         let layout = try capture(configuration: configuration)
         var library = try store.load(builtIn: configuration.builtIn?.info) ?? LayoutLibrary()
-        let slot = library.store(layout, for: configuration)
+        let slot = library.merge(layout, for: configuration)
         try store.save(library)
-        return (layout, slot)
+        let total = library.activeLayout(for: configuration)?.windows.count ?? layout.windows.count
+        return CaptureSaveResult(
+            capturedWindowCount: layout.windows.count,
+            totalWindowCount: total,
+            slot: slot
+        )
     }
 
     @MainActor
@@ -73,12 +84,12 @@ enum CaptureEngine {
         guard !configuration.displays.isEmpty else {
             throw CaptureError.noDisplays
         }
-        var lines = ["Displays:"]
+        var lines = ["显示器列表："]
         for (index, display) in configuration.displays.enumerated() {
-            let tag = display.info.isBuiltIn ? " built-in" : ""
+            let tag = display.info.isBuiltIn ? "（内建）" : "（外接）"
             lines.append(
                 "  [\(index)] \(display.info.name)\(tag) " +
-                "\(format(display.info.size)) at \(format(display.axFrame.origin)) " +
+                "\(format(display.info.size)) 起点 \(format(display.axFrame.origin)) " +
                 "\(display.info.uuid)"
             )
         }
@@ -87,7 +98,7 @@ enum CaptureEngine {
         let groups = WindowEnumerator.visibleStandardWindows()
         var windowLines: [String] = []
         for group in groups {
-            let bundleID = group.app.bundleIdentifier ?? "(no bundle id)"
+            let bundleID = group.app.bundleIdentifier ?? "(无 bundleID)"
             let appName = group.app.localizedName ?? bundleID
             windowLines.append("\(appName) [\(bundleID)]")
             for (index, window) in group.windows.enumerated() {
@@ -101,12 +112,12 @@ enum CaptureEngine {
                 )
                 windowLines.append(
                     "  [\(index)] \(window.title.debugDescription) " +
-                    "AX \(format(globalFrame)) \(anchor.info.name) \(format(relative))"
+                    "全局 \(format(globalFrame)) -> \(anchor.info.name) \(format(relative))"
                 )
             }
         }
         lines.append(contentsOf: windowLines.isEmpty
-            ? ["No visible standard windows found."]
+            ? ["当前桌面未发现可见的标准窗口。"]
             : windowLines)
         return lines.joined(separator: "\n")
     }

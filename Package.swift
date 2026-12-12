@@ -2,15 +2,15 @@
 import PackageDescription
 
 let package = Package(
-    name: "Realign",
+    name: "DeskPin",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "Realign", targets: ["Realign"]),
+        .executable(name: "DeskPin", targets: ["DeskPin"]),
     ],
     targets: [
         .executableTarget(
-            name: "Realign",
-            path: "Sources/Realign",
+            name: "DeskPin",
+            path: "Sources/DeskPin",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
@@ -19,10 +19,9 @@ let package = Package(
             ]
         ),
         .testTarget(
-            name: "RealignTests",
-            dependencies: ["Realign"],
-            path: "Tests/RealignTests"
+            name: "DeskPinTests",
+            dependencies: ["DeskPin"],
+            path: "Tests/DeskPinTests"
         ),
     ]
 )
-
