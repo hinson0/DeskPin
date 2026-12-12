@@ -24,9 +24,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let restoreHotKeyDisplay = "⌃⌥⌘R"
     private let saveHotKeyDisplay = "⌃⌥⌘S"
-    private static let menuBarSymbolConfig = NSImage.SymbolConfiguration(
-        pointSize: 15,
-        weight: .medium
+    private static let baseIconSymbolConfig = NSImage.SymbolConfiguration(
+        pointSize: 12.5,
+        weight: .regular
+    )
+    private static let feedbackIconSymbolConfig = NSImage.SymbolConfiguration(
+        pointSize: 13.5,
+        weight: .regular
     )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -716,7 +720,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showBaseIcon(preserveTooltip: Bool = false) {
-        showIcon(symbol: "pin.fill", description: "DeskPin")
+        showIcon(
+            symbol: "rectangle.split.2x1.fill",
+            description: "DeskPin",
+            configuration: Self.baseIconSymbolConfig
+        )
         if !preserveTooltip {
             statusItem.button?.toolTip =
                 "DeskPin（桌钉）— 恢复 \(restoreHotKeyDisplay)，保存 \(saveHotKeyDisplay)"
@@ -731,12 +739,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         scheduleBaseIconReset(preserveTooltip: true)
     }
 
-    private func showIcon(symbol: String, description: String) {
+    private func showIcon(
+        symbol: String,
+        description: String,
+        configuration: NSImage.SymbolConfiguration? = nil
+    ) {
         let base = NSImage(
             systemSymbolName: symbol,
             accessibilityDescription: description
         )
-        let image = base?.withSymbolConfiguration(Self.menuBarSymbolConfig) ?? base
+        let resolvedConfig = configuration ?? Self.feedbackIconSymbolConfig
+        let image = base?.withSymbolConfiguration(resolvedConfig) ?? base
         image?.isTemplate = true
         statusItem.button?.image = image
     }
