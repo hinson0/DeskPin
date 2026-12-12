@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pointSize: 13.5,
         weight: .regular
     )
+    private static let baseMenuBarIcon: NSImage? = makeBaseMenuBarIcon()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -720,15 +721,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showBaseIcon(preserveTooltip: Bool = false) {
-        showIcon(
-            symbol: "rectangle.split.2x1.fill",
-            description: "DeskPin",
-            configuration: Self.baseIconSymbolConfig
-        )
+        if let icon = Self.baseMenuBarIcon {
+            statusItem.button?.image = icon
+        } else {
+            showIcon(
+                symbol: "rectangle.split.2x1.fill",
+                description: "DeskPin",
+                configuration: Self.baseIconSymbolConfig
+            )
+        }
         if !preserveTooltip {
             statusItem.button?.toolTip =
                 "DeskPin（桌钉）— 恢复 \(restoreHotKeyDisplay)，保存 \(saveHotKeyDisplay)"
         }
+    }
+
+    /// Renders `rectangle.split.2x1.fill` (13.5pt) with a 2.4pt vector pin-hole punched
+    /// in the top-right corner of the right pane to echo the DeskPin app icon.
+    private static func makeBaseMenuBarIcon() -> NSImage? {
+        guard let probe = NSImage(
+            systemSymbolName: "rectangle.split.2x1.fill",
+            accessibilityDescription: "DeskPin"
+        )?.withSymbolConfiguration(baseIconSymbolConfig) else {
+            return nil
+        }
+
+        let targetSize = probe.size
+        let image = NSImage(size: targetSize, flipped: false) { dstRect in
+            let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
+            guard let symbol = NSImage(
+                systemSymbolName: "rectangle.split.2x1.fill",
+                accessibilityDescription: "DeskPin"
+            )?.withSymbolConfiguration(config),
+                  let cgContext = NSGraphicsContext.current?.cgContext else {
+                return false
+            }
+
+            cgContext.saveGState()
+            cgContext.beginTransparencyLayer(auxiliaryInfo: nil)
+            symbol.draw(in: dstRect)
+
+            let scaleX = dstRect.width / 19.0
+            let scaleY = dstRect.height / 15.0
+            let radius = 1.2 * min(scaleX, scaleY)
+            let centerX = dstRect.minX + 14.5 * scaleX
+            let centerY = dstRect.minY + 11.0 * scaleY
+
+            cgContext.setBlendMode(.clear)
+            cgContext.fillEllipse(in: CGRect(
+                x: centerX - radius,
+                y: centerY - radius,
+                width: radius * 2,
+                height: radius * 2
+            ))
+            cgContext.endTransparencyLayer()
+            cgContext.restoreGState()
+            return true
+        }
+        image.alignmentRect = probe.alignmentRect
+        image.isTemplate = true
+        image.accessibilityDescription = "DeskPin"
+        return image
     }
 
     /// Warning icon now; the icon resets to base after 0.8s but the tooltip
