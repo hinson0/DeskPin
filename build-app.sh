@@ -81,10 +81,18 @@ if [[ "$MODE" == "release" ]]; then
   echo "  SHA-256:  $(shasum -a 256 "$ZIP" | cut -d' ' -f1)"
 elif [[ "$MODE" == "install" ]]; then
   echo "→ Installing to $INSTALL_DIR and relaunching…"
-  pkill -x DeskPin 2>/dev/null || true
-  sleep 0.4
+  if pgrep -x DeskPin >/dev/null 2>&1; then
+    pkill -x DeskPin 2>/dev/null || true
+    for _ in {1..25}; do
+      pgrep -x DeskPin >/dev/null 2>&1 || break
+      sleep 0.1
+    done
+  fi
+  STAGE_APP="$INSTALL_DIR/.DeskPin.app.staging"
+  rm -rf "$STAGE_APP"
+  ditto "$APP" "$STAGE_APP"
   rm -rf "$INSTALL_DIR/$APP"
-  cp -R "$APP" "$INSTALL_DIR/$APP"
+  mv "$STAGE_APP" "$INSTALL_DIR/$APP"
   open "$INSTALL_DIR/$APP"
   echo "✓ Installed $INSTALL_DIR/$APP and relaunched"
 else

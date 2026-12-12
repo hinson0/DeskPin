@@ -20,7 +20,6 @@ struct AutoRestoreCoordinatorTests {
         var coordinator = AutoRestoreCoordinator()
         coordinator.setBaseline("A", isScreenLocked: true)
 
-        // Plugged HDMI while locked: do not fire prematurely.
         let onPlug = coordinator.displayConfigurationSettled(
             current: "A+B",
             autoRestoreEnabled: true,
@@ -29,13 +28,28 @@ struct AutoRestoreCoordinatorTests {
         #expect(onPlug == .none)
         #expect(coordinator.pendingRestoreAfterUnlock == true)
 
-        // Unlock: fires once.
         let onUnlock = coordinator.screenDidUnlock(autoRestoreEnabled: true)
         #expect(onUnlock == .restoreAllForCurrentSpace)
         #expect(coordinator.pendingRestoreAfterUnlock == false)
 
-        // Subsequent lock + unlock without display change: does nothing.
         coordinator.screenDidLock()
+        #expect(coordinator.screenDidUnlock(autoRestoreEnabled: true) == .none)
+    }
+
+    @Test func disablingAutoRestoreBeforeUnlockClearsPendingDeferredRestore() {
+        var coordinator = AutoRestoreCoordinator()
+        coordinator.setBaseline("A", isScreenLocked: true)
+
+        _ = coordinator.displayConfigurationSettled(
+            current: "A+B",
+            autoRestoreEnabled: true,
+            screenLocked: true
+        )
+        #expect(coordinator.pendingRestoreAfterUnlock == true)
+
+        #expect(coordinator.screenDidUnlock(autoRestoreEnabled: false) == .none)
+        #expect(coordinator.pendingRestoreAfterUnlock == false)
+        // Re-enabling later must not replay stale unlock restore.
         #expect(coordinator.screenDidUnlock(autoRestoreEnabled: true) == .none)
     }
 
@@ -60,23 +74,19 @@ struct AutoRestoreCoordinatorTests {
             ) == .restoreAllForCurrentSpace
         )
 
-        // Space 1 restored One Markdown; Chrome & ChatGPT live on Space 2.
-        let allSaved: Set<String> = ["one.md", "chrome", "chatgpt"]
-        coordinator.recordRestoredApps(["one.md"], allSavedBundleIDs: allSaved)
+        let runningSaved: Set<String> = ["one.md", "chrome", "chatgpt"]
+        coordinator.recordRestoredApps(["one.md"], remainingCandidateBundleIDs: runningSaved)
 
-        // Switch to Space 2 -> restores remaining excluding one.md.
         #expect(
             coordinator.activeSpaceDidChange(spaceRestoreEnabled: true)
                 == .restoreRemainingApps(excluding: ["one.md"])
         )
 
-        coordinator.recordRestoredApps(["chrome", "chatgpt"], allSavedBundleIDs: allSaved)
+        coordinator.recordRestoredApps(["chrome", "chatgpt"], remainingCandidateBundleIDs: runningSaved)
 
-        // All saved apps handled -> cycle ends; user can move windows freely now.
         #expect(coordinator.cycleActive == false)
         #expect(coordinator.activeSpaceDidChange(spaceRestoreEnabled: true) == .none)
 
-        // Unplugging HDMI starts a fresh cycle.
         #expect(
             coordinator.displayConfigurationSettled(
                 current: "A",
@@ -88,20 +98,32 @@ struct AutoRestoreCoordinatorTests {
         #expect(coordinator.cycleActive == true)
     }
 
-    @Test func spaceSwitchIgnoredWhenToggleDisabledOrBeforeDisplayChange() {
+    @Test func emptyCandidateSetEndsCycleImmediately() {
+        var coordinator = AutoRestoreCoordinator()
+        coordinator.setBaseline("A", isScreenLocked: false)
+        _ = coordinator.displayConfigurationSettled(
+            current: "A+B",
+            autoRestoreEnabled: true,
+            screenLocked: false
+        )
+        coordinator.recordRestoredApps([], remainingCandidateBundleIDs: [])
+        #expect(coordinator.cycleActive == false)
+        #expect(coordinator.activeSpaceDidChange(spaceRestoreEnabled: true) == .none)
+    }
+
+    @Test func spaceSwitchIgnoredWhenLockedDisabledOrBeforeDisplayChange() {
         var coordinator = AutoRestoreCoordinator()
         coordinator.setBaseline("A+B", isScreenLocked: false)
 
-        // No display change cycle active yet.
         #expect(coordinator.activeSpaceDidChange(spaceRestoreEnabled: true) == .none)
 
-        // Even during an active cycle, respect disabled toggle.
         _ = coordinator.displayConfigurationSettled(
             current: "A",
             autoRestoreEnabled: true,
             screenLocked: false
         )
         #expect(coordinator.activeSpaceDidChange(spaceRestoreEnabled: false) == .none)
+        #expect(coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, screenLocked: true) == .none)
     }
 
     @Test func transientEmptyDisplayDoesNotTriggerOrClearBaseline() {

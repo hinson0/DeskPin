@@ -25,10 +25,10 @@ struct RestoreReport: Equatable, Sendable, CustomStringConvertible {
     var reasons: [String] = []
     /// Which layout was selected; nil when none was.
     var target: Target? = nil
-    /// Bundle IDs of saved apps matched and attempted on the current Space.
+    /// Bundle IDs of saved apps whose windows on the active Space completed restore.
     var handledBundleIDs: Set<String> = []
-    /// All bundle IDs present in the selected layout.
-    var savedBundleIDs: Set<String> = []
+    /// Saved bundle IDs currently running as regular apps (eligible across Spaces).
+    var activeSavedBundleIDs: Set<String> = []
 
     enum Target: Equatable, Sendable, CustomStringConvertible {
         case laptop
@@ -131,6 +131,15 @@ enum RestoreEngine {
         }
     }
 
+    /// Filters `windows` to exclude already-handled apps and builds matching inputs.
+    static func remainingWindows(
+        from windows: [WindowRecord],
+        excludingBundleIDs: Set<String>
+    ) -> [WindowRecord] {
+        guard !excludingBundleIDs.isEmpty else { return windows }
+        return windows.filter { !excludingBundleIDs.contains($0.bundleID) }
+    }
+
     /// The target the global shortcut and bare `--restore` use.
     @MainActor
     static func shortcutTarget(store: LayoutStore = LayoutStore()) throws -> RestoreTarget {
@@ -204,17 +213,24 @@ enum RestoreEngine {
     static func restore(
         target: RestoreTarget,
         excludingBundleIDs: Set<String> = [],
+        isIncrementalSpaceRestore: Bool = false,
+        preloadedConfiguration: DisplayConfiguration? = nil,
+        preloadedLibrary: LayoutLibrary? = nil,
         store: LayoutStore = LayoutStore()
     ) -> RestoreReport {
         var report = RestoreReport()
-        let configuration = DisplayConfiguration.current()
+        let configuration = preloadedConfiguration ?? DisplayConfiguration.current()
         let library: LayoutLibrary
-        do {
-            library = try store.load(builtIn: configuration.builtIn?.info) ?? LayoutLibrary()
-        } catch {
-            report.failed += 1
-            report.reasons.append("无法读取布局文件：\(error.localizedDescription)")
-            return report
+        if let preloadedLibrary {
+            library = preloadedLibrary
+        } else {
+            do {
+                library = try store.load(builtIn: configuration.builtIn?.info) ?? LayoutLibrary()
+            } catch {
+                report.failed += 1
+                report.reasons.append("无法读取布局文件：\(error.localizedDescription)")
+                return report
+            }
         }
 
         let layout: Layout
@@ -236,11 +252,18 @@ enum RestoreEngine {
             return report
         }
 
-        report.savedBundleIDs = Set(layout.windows.map(\.bundleID))
+        let runningBundleIDs = Set(
+            NSWorkspace.shared.runningApplications
+                .filter { $0.activationPolicy == .regular && !$0.isTerminated }
+                .compactMap(\.bundleIdentifier)
+        )
+        let savedIDs = Set(layout.windows.map(\.bundleID))
+        report.activeSavedBundleIDs = savedIDs.intersection(runningBundleIDs)
 
-        let targetWindows = excludingBundleIDs.isEmpty
-            ? layout.windows
-            : layout.windows.filter { !excludingBundleIDs.contains($0.bundleID) }
+        let targetWindows = remainingWindows(
+            from: layout.windows,
+            excludingBundleIDs: excludingBundleIDs
+        )
         if targetWindows.isEmpty {
             return report
         }
@@ -259,30 +282,12 @@ enum RestoreEngine {
         }
         report.reasons.append(contentsOf: sizeWarnings(saved: layout.displays, resolved: anchors))
 
-        let groups = WindowEnumerator.visibleStandardWindows()
-        var liveDescriptors: [LiveWindowDescriptor] = []
-        var liveWindows: [LiveWindowDescriptor: AXWindow] = [:]
-        for group in groups {
-            guard let bundleID = group.app.bundleIdentifier else { continue }
-            let appName = group.app.localizedName ?? bundleID
-            for (index, window) in group.windows.enumerated() {
-                let descriptor = LiveWindowDescriptor(
-                    bundleID: bundleID,
-                    appName: appName,
-                    indexInApp: index
-                )
-                liveDescriptors.append(descriptor)
-                liveWindows[descriptor] = window
-            }
-        }
-
-        // Match before dropping unresolved records so nth-saved still pairs
-        // with nth-live when one of an app's displays is missing.
+        let (liveDescriptors, liveWindows) = collectLiveWindows()
         let matching = match(saved: targetWindows, live: liveDescriptors)
 
-        // When restoring incrementally on a Space switch, ignore apps that are
-        // not visible on the newly activated Space so they stay eligible later.
-        if excludingBundleIDs.isEmpty {
+        // When restoring incrementally across Spaces, do not penalize apps
+        // whose windows live on another Space.
+        if !isIncrementalSpaceRestore {
             report.skipped += matching.unmatchedSaved.count
             for record in matching.unmatchedSaved {
                 report.reasons.append(
@@ -306,16 +311,43 @@ enum RestoreEngine {
             }
         }
 
+        let unmatchedBundleIDs = Set(matching.unmatchedSaved.map(\.bundleID))
         let bundleIDs = orderedUnique(anchored.map { $0.match.saved.bundleID })
-        report.handledBundleIDs = Set(bundleIDs)
         for bundleID in bundleIDs {
-            apply(
-                appMatches: anchored.filter { $0.match.saved.bundleID == bundleID },
+            let appMatches = anchored.filter { $0.match.saved.bundleID == bundleID }
+            let allMatchedSucceeded = apply(
+                appMatches: appMatches,
                 liveWindows: liveWindows,
                 report: &report
             )
+            // Only mark a bundleID handled if all of its saved windows were
+            // visible on this Space and finished cleanly (or were fullscreen).
+            if allMatchedSucceeded && !unmatchedBundleIDs.contains(bundleID) {
+                report.handledBundleIDs.insert(bundleID)
+            }
         }
         return report
+    }
+
+    @MainActor
+    private static func collectLiveWindows() -> ([LiveWindowDescriptor], [LiveWindowDescriptor: AXWindow]) {
+        let groups = WindowEnumerator.visibleStandardWindows()
+        var liveDescriptors: [LiveWindowDescriptor] = []
+        var liveWindows: [LiveWindowDescriptor: AXWindow] = [:]
+        for group in groups {
+            guard let bundleID = group.app.bundleIdentifier else { continue }
+            let appName = group.app.localizedName ?? bundleID
+            for (index, window) in group.windows.enumerated() {
+                let descriptor = LiveWindowDescriptor(
+                    bundleID: bundleID,
+                    appName: appName,
+                    indexInApp: index
+                )
+                liveDescriptors.append(descriptor)
+                liveWindows[descriptor] = window
+            }
+        }
+        return (liveDescriptors, liveWindows)
     }
 
     private struct AnchoredMatch {
@@ -328,10 +360,10 @@ enum RestoreEngine {
         appMatches: [AnchoredMatch],
         liveWindows: [LiveWindowDescriptor: AXWindow],
         report: inout RestoreReport
-    ) {
+    ) -> Bool {
         guard let firstMatch = appMatches.first,
               let firstWindow = liveWindows[firstMatch.match.live] else {
-            return
+            return false
         }
         let enhancedWasEnabled = firstWindow.enhancedUserInterface == true
         if enhancedWasEnabled {
@@ -343,6 +375,7 @@ enum RestoreEngine {
             }
         }
 
+        var allHandledCleanly = true
         for anchoredMatch in appMatches {
             let match = anchoredMatch.match
             guard let window = liveWindows[match.live] else {
@@ -350,6 +383,7 @@ enum RestoreEngine {
                 report.reasons.append(
                     "跳过 \(match.saved.appName) 窗口 \(match.saved.indexInApp)：窗口已消失。"
                 )
+                allHandledCleanly = false
                 continue
             }
             if window.isFullscreen {
@@ -370,8 +404,10 @@ enum RestoreEngine {
                 report.reasons.append(
                     "失败 \(match.saved.appName) 窗口 \(match.saved.indexInApp)：多次重试后位置/大小仍未对齐。"
                 )
+                allHandledCleanly = false
             }
         }
+        return allHandledCleanly
     }
 
     private static func applyAndVerify(window: AXWindow, target: CGRect) -> Bool {

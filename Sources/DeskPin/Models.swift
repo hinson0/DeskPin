@@ -69,14 +69,8 @@ extension LayoutLibrary {
     /// Returns the saved layout matching `configuration` (laptop when built-in only,
     /// else exact fingerprint or hardware signature fallback).
     func activeLayout(for configuration: DisplayConfiguration) -> Layout? {
-        if configuration.isLaptopOnly {
-            return laptop
-        }
-        guard let key = DisplayConfiguration.matchingKey(
-            for: configuration,
-            in: multiDisplay
-        ) else {
-            return nil
+        guard let key = activeMultiDisplayKey(for: configuration) else {
+            return configuration.isLaptopOnly ? laptop : nil
         }
         return multiDisplay[key]
     }
@@ -98,7 +92,8 @@ extension LayoutLibrary {
     /// Incrementally merges `layout` into the active slot by `bundleID`.
     /// Apps present in `layout.windows` replace their previous records; apps
     /// absent from this capture (e.g. on another Space or currently closed) are
-    /// preserved intact.
+    /// preserved intact. If the previous layout was matched via signature fallback
+    /// under an old UUID key, it is migrated cleanly to `configuration.fingerprint`.
     @discardableResult
     mutating func merge(_ layout: Layout, for configuration: DisplayConfiguration) -> SaveSlot {
         guard let existing = activeLayout(for: configuration) else {
@@ -131,6 +126,11 @@ extension LayoutLibrary {
             displays: mergedDisplays,
             windows: preservedWindows + layout.windows
         )
+
+        if let oldKey = activeMultiDisplayKey(for: configuration),
+           oldKey != configuration.fingerprint {
+            multiDisplay.removeValue(forKey: oldKey)
+        }
         return store(merged, for: configuration)
     }
 
@@ -138,43 +138,22 @@ extension LayoutLibrary {
     /// Removes the slot altogether if no windows remain.
     @discardableResult
     mutating func removeApp(bundleID: String, for configuration: DisplayConfiguration) -> Bool {
-        if configuration.isLaptopOnly {
-            guard var current = laptop,
-                  current.windows.contains(where: { $0.bundleID == bundleID }) else {
+        mutateActiveLayout(for: configuration) { layout in
+            guard layout.windows.contains(where: { $0.bundleID == bundleID }) else {
                 return false
             }
-            current.windows.removeAll { $0.bundleID == bundleID }
-            laptop = current.windows.isEmpty ? nil : current
+            layout.windows.removeAll { $0.bundleID == bundleID }
             return true
         }
-
-        guard let key = DisplayConfiguration.matchingKey(for: configuration, in: multiDisplay),
-              var current = multiDisplay[key],
-              current.windows.contains(where: { $0.bundleID == bundleID }) else {
-            return false
-        }
-        current.windows.removeAll { $0.bundleID == bundleID }
-        if current.windows.isEmpty {
-            multiDisplay.removeValue(forKey: key)
-        } else {
-            multiDisplay[key] = current
-        }
-        return true
     }
 
     /// Clears the saved layout for the active display configuration.
     @discardableResult
     mutating func clearLayout(for configuration: DisplayConfiguration) -> Bool {
-        if configuration.isLaptopOnly {
-            guard laptop != nil else { return false }
-            laptop = nil
+        mutateActiveLayout(for: configuration) { layout in
+            layout.windows.removeAll()
             return true
         }
-        guard let key = DisplayConfiguration.matchingKey(for: configuration, in: multiDisplay) else {
-            return false
-        }
-        multiDisplay.removeValue(forKey: key)
-        return true
     }
 
     /// Summarizes saved apps in the active slot in stable capture order.
@@ -222,6 +201,38 @@ extension LayoutLibrary {
                 displaySummary: displaySummary
             )
         }
+    }
+
+    private func activeMultiDisplayKey(for configuration: DisplayConfiguration) -> String? {
+        guard !configuration.isLaptopOnly else { return nil }
+        return DisplayConfiguration.matchingKey(for: configuration, in: multiDisplay)
+    }
+
+    private mutating func mutateActiveLayout(
+        for configuration: DisplayConfiguration,
+        _ body: (inout Layout) -> Bool
+    ) -> Bool {
+        if configuration.isLaptopOnly {
+            guard var current = laptop else { return false }
+            let changed = body(&current)
+            if changed {
+                laptop = current.windows.isEmpty ? nil : current
+            }
+            return changed
+        }
+        guard let key = activeMultiDisplayKey(for: configuration),
+              var current = multiDisplay[key] else {
+            return false
+        }
+        let changed = body(&current)
+        if changed {
+            if current.windows.isEmpty {
+                multiDisplay.removeValue(forKey: key)
+            } else {
+                multiDisplay[key] = current
+            }
+        }
+        return changed
     }
 }
 

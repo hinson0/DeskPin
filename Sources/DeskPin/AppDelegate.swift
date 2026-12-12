@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var restoreHotKey: GlobalHotKey?
     private var saveHotKey: GlobalHotKey?
     private var permissionTimer: Timer?
+    private var iconResetWorkItem: DispatchWorkItem?
     private var displayWatcher: DisplayChangeWatcher?
     private let store = LayoutStore()
     private let updateManager = UpdateManager()
@@ -29,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
+        iconResetWorkItem?.cancel()
         displayWatcher?.stop()
     }
 
@@ -67,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.loadLibrary()?.autoRestore ?? false
             },
             isSpaceAutoRestoreEnabled: { [weak self] in
-                self?.loadLibrary()?.autoRestoreOnSpaceChange ?? true
+                self?.loadLibrary()?.autoRestoreOnSpaceChange ?? false
             },
             onAction: { [weak self] action in
                 self?.handleCoordinatorAction(action) ?? ([], [])
@@ -89,12 +91,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ) -> DisplayChangeWatcher.RestoreOutcome {
         guard AXPermission.isTrusted else { return ([], []) }
         let configuration = DisplayConfiguration.current()
-        if let library = loadLibrary(configuration: configuration),
-           !RestoreEngine.hasLayout(
-               for: .displayChange,
-               library: library,
-               configuration: configuration
-           ) {
+        guard let library = loadLibrary(configuration: configuration),
+              RestoreEngine.hasLayout(
+                  for: .displayChange,
+                  library: library,
+                  configuration: configuration
+              ) else {
             return ([], [])
         }
 
@@ -102,15 +104,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .none:
             return ([], [])
         case .restoreAllForCurrentSpace:
-            let report = restore(target: .displayChange)
-            return (report?.handledBundleIDs ?? [], report?.savedBundleIDs ?? [])
+            let report = restore(
+                target: .displayChange,
+                preloadedConfiguration: configuration,
+                preloadedLibrary: library
+            )
+            return (
+                report?.handledBundleIDs ?? [],
+                report?.activeSavedBundleIDs ?? []
+            )
         case .restoreRemainingApps(let excluding):
             let report = restore(
                 target: .displayChange,
                 excludingBundleIDs: excluding,
-                quietWhenNothingMatched: true
+                isIncrementalSpaceRestore: true,
+                quietWhenNothingMatched: true,
+                preloadedConfiguration: configuration,
+                preloadedLibrary: library
             )
-            return (report?.handledBundleIDs ?? [], report?.savedBundleIDs ?? [])
+            return (
+                report?.handledBundleIDs ?? [],
+                report?.activeSavedBundleIDs ?? []
+            )
         }
     }
 
@@ -141,7 +156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func restore(
         target: RestoreTarget,
         excludingBundleIDs: Set<String> = [],
-        quietWhenNothingMatched: Bool = false
+        isIncrementalSpaceRestore: Bool = false,
+        quietWhenNothingMatched: Bool = false,
+        preloadedConfiguration: DisplayConfiguration? = nil,
+        preloadedLibrary: LayoutLibrary? = nil
     ) -> RestoreReport? {
         guard AXPermission.isTrusted else {
             if !quietWhenNothingMatched {
@@ -160,6 +178,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let report = RestoreEngine.restore(
             target: target,
             excludingBundleIDs: excludingBundleIDs,
+            isIncrementalSpaceRestore: isIncrementalSpaceRestore,
+            preloadedConfiguration: preloadedConfiguration,
+            preloadedLibrary: preloadedLibrary,
             store: store
         )
 
@@ -181,13 +202,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if quietWhenNothingMatched {
             showIcon(
                 symbol: "arrow.triangle.2.circlepath",
-                description: "正在恢复布局"
+                description: "已恢复布局"
             )
         }
         statusItem.button?.toolTip = "DeskPin — \(tooltip)"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.showBaseIcon(preserveTooltip: isPartial)
-        }
+        scheduleBaseIconReset(preserveTooltip: isPartial)
         return report
     }
 
@@ -212,9 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.showBaseIcon(preserveTooltip: true)
-        }
+        scheduleBaseIconReset(preserveTooltip: true)
     }
 
     @objc private func removeSavedApp(_ sender: NSMenuItem) {
@@ -468,6 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let parent = NSMenuItem(title: "快捷键目标", action: nil, keyEquivalent: "")
         parent.submenu = submenu
+        parent.isEnabled = state.library != nil
         return parent
     }
 
@@ -556,14 +574,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         statusItem.button?.toolTip = "DeskPin 需要「辅助功能」权限"
         permissionTimer?.invalidate()
-        permissionTimer = Timer.scheduledTimer(
-            withTimeInterval: 1,
-            repeats: true
-        ) { [weak self] timer in
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
             guard AXPermission.isTrusted else { return }
             timer.invalidate()
             Task { @MainActor in self?.permissionGranted() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        permissionTimer = timer
     }
 
     private func permissionGranted() {
@@ -580,9 +597,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusItem.button?.toolTip = "DeskPin — 发现新版本 \(update.tagName)，点开菜单即可升级"
         case .failed(let message):
             statusItem.button?.toolTip = "DeskPin — \(message)"
-        default:
+        case .upToDate:
+            statusItem.button?.toolTip = "DeskPin（桌钉）— 已是最新版本 v\(updateManager.currentVersionString)"
+        case .idle:
+            showBaseIcon()
+        case .checking, .downloading, .installing:
             break
         }
+    }
+
+    private func scheduleBaseIconReset(preserveTooltip: Bool) {
+        iconResetWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.showBaseIcon(preserveTooltip: preserveTooltip)
+        }
+        iconResetWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: workItem)
     }
 
     private func showBaseIcon(preserveTooltip: Bool = false) {
@@ -602,9 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showFailure(description: String, tooltip: String) {
         showIcon(symbol: "exclamationmark.triangle", description: description)
         statusItem.button?.toolTip = "DeskPin — \(tooltip)"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.showBaseIcon(preserveTooltip: true)
-        }
+        scheduleBaseIconReset(preserveTooltip: true)
     }
 
     private static let menuBarIcon: NSImage? = {

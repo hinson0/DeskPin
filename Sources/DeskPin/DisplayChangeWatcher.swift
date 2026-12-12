@@ -5,7 +5,7 @@ import CoreGraphics
 /// delegating orchestration decisions to `AutoRestoreCoordinator`.
 @MainActor
 final class DisplayChangeWatcher: NSObject {
-    typealias RestoreOutcome = (handled: Set<String>, allSaved: Set<String>)
+    typealias RestoreOutcome = (handled: Set<String>, remainingCandidates: Set<String>)
 
     private let displaySettleDelay: TimeInterval
     private let unlockSettleDelay: TimeInterval
@@ -75,6 +75,7 @@ final class DisplayChangeWatcher: NSObject {
     }
 
     func stop() {
+        guard isObserving else { return }
         NotificationCenter.default.removeObserver(
             self,
             name: NSApplication.didChangeScreenParametersNotification,
@@ -98,36 +99,46 @@ final class DisplayChangeWatcher: NSObject {
     }
 
     @objc private func screenParametersChanged(_ notification: Notification) {
-        displayTimer?.invalidate()
-        let timer = Timer(timeInterval: displaySettleDelay, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.settleDisplayChange() }
+        // Cancel pending Space-switch settle so a display plug transition never
+        // races with a stale Space cycle before the 1.5s display settle fires.
+        spaceTimer?.invalidate()
+        spaceTimer = nil
+        scheduleTimer(&displayTimer, delay: displaySettleDelay) { [weak self] in
+            self?.settleDisplayChange()
         }
-        RunLoop.main.add(timer, forMode: .common)
-        displayTimer = timer
     }
 
     @objc private func screenLocked(_ notification: Notification) {
         unlockTimer?.invalidate()
         unlockTimer = nil
+        spaceTimer?.invalidate()
+        spaceTimer = nil
         coordinator.screenDidLock()
     }
 
     @objc private func screenUnlocked(_ notification: Notification) {
-        unlockTimer?.invalidate()
-        let timer = Timer(timeInterval: unlockSettleDelay, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.settleUnlock() }
+        scheduleTimer(&unlockTimer, delay: unlockSettleDelay) { [weak self] in
+            self?.settleUnlock()
         }
-        RunLoop.main.add(timer, forMode: .common)
-        unlockTimer = timer
     }
 
     @objc private func activeSpaceChanged(_ notification: Notification) {
-        spaceTimer?.invalidate()
-        let timer = Timer(timeInterval: spaceSettleDelay, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.settleSpaceChange() }
+        scheduleTimer(&spaceTimer, delay: spaceSettleDelay) { [weak self] in
+            self?.settleSpaceChange()
+        }
+    }
+
+    private func scheduleTimer(
+        _ slot: inout Timer?,
+        delay: TimeInterval,
+        action: @escaping @MainActor () -> Void
+    ) {
+        slot?.invalidate()
+        let timer = Timer(timeInterval: delay, repeats: false) { _ in
+            MainActor.assumeIsolated { action() }
         }
         RunLoop.main.add(timer, forMode: .common)
-        spaceTimer = timer
+        slot = timer
     }
 
     private func settleDisplayChange() {
@@ -165,7 +176,7 @@ final class DisplayChangeWatcher: NSObject {
         let outcome = onAction(action)
         coordinator.recordRestoredApps(
             outcome.handled,
-            allSavedBundleIDs: outcome.allSaved.isEmpty ? nil : outcome.allSaved
+            remainingCandidateBundleIDs: outcome.remainingCandidates
         )
     }
 

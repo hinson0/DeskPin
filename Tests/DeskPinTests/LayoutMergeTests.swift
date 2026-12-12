@@ -107,6 +107,11 @@ struct LayoutMergeTests {
         #expect(merged?.displays.count == 2)
         let preserved = merged?.windows.first { $0.bundleID == "com.coderforart.One-Markdown" }
         #expect(preserved?.displayUUID == DisplaysTests.dell.info.uuid)
+
+        // Clearing or removing the last app after UUID migration must not resurrect oldConfig's key.
+        #expect(library.clearLayout(for: docked) == true)
+        #expect(library.activeLayout(for: docked) == nil)
+        #expect(library.multiDisplay.isEmpty)
     }
 
     @Test func removeAppAndClearLayout() {

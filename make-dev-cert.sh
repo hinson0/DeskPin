@@ -47,8 +47,9 @@ if ! security import "$CERT_DIR/identity.p12" \
     -k "$LOGIN_KEYCHAIN" \
     -P "$IMPORT_PASSWORD" \
     -T /usr/bin/codesign; then
-  FALLBACK_IDENTITY="/tmp/deskpin-dev-identity.p12"
+  FALLBACK_IDENTITY="$(mktemp -t deskpin-dev-identity).p12"
   cp "$CERT_DIR/identity.p12" "$FALLBACK_IDENTITY"
+  chmod 600 "$FALLBACK_IDENTITY"
   echo ""
   echo "Automatic Keychain import failed. In Keychain Access:"
   echo "  1. Select the login keychain."

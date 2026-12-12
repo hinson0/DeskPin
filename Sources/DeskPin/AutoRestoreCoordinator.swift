@@ -75,14 +75,15 @@ struct AutoRestoreCoordinator: Equatable, Sendable {
         return .restoreRemainingApps(excluding: restoredBundleIDsInCycle)
     }
 
+    /// Records apps handled during the current restore pass and ends the cycle
+    /// once all active candidate apps (or empty candidate set) have been handled.
     mutating func recordRestoredApps(
         _ bundleIDs: Set<String>,
-        allSavedBundleIDs: Set<String>? = nil
+        remainingCandidateBundleIDs: Set<String>?
     ) {
         restoredBundleIDsInCycle.formUnion(bundleIDs)
-        if let allSavedBundleIDs,
-           !allSavedBundleIDs.isEmpty,
-           allSavedBundleIDs.isSubset(of: restoredBundleIDsInCycle) {
+        guard let remainingCandidateBundleIDs else { return }
+        if remainingCandidateBundleIDs.isEmpty || remainingCandidateBundleIDs.isSubset(of: restoredBundleIDsInCycle) {
             cycleActive = false
         }
     }
