@@ -1,16 +1,15 @@
 #!/bin/zsh
 # Best-effort integration smoke test. Requires Accessibility access for the
 # terminal and creates temporary TextEdit/Calculator windows.
-# WARNING: `--save` writes to the real layouts.json and overwrites the saved
-# slot for the currently connected displays.
+# WARNING: `--save` merges into the real DeskPin layouts.json for connected displays.
 set -eu
 cd "$(dirname "$0")"
 
-if [[ ! -x ".build/release/Realign" ]]; then
+BIN_DIR="$(swift build -c release --show-bin-path)"
+BINARY="$BIN_DIR/DeskPin"
+if [[ ! -x "$BINARY" ]]; then
   swift build -c release
 fi
-
-BINARY=".build/release/Realign"
 if ! "$BINARY" --list >/dev/null; then
   echo "Grant Accessibility access to this terminal, then rerun." >&2
   exit 2
@@ -37,4 +36,3 @@ sleep 0.2
 "$BINARY" --restore
 "$BINARY" --list
 echo "Inspect the listed TextEdit/Calculator frames; restored values should be within 2pt."
-

@@ -3,27 +3,26 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Realign</string>
+    <string>DeskPin</string>
     <key>CFBundleDisplayName</key>
-    <string>Realign</string>
+    <string>DeskPin</string>
     <key>CFBundleIdentifier</key>
-    <string>com.hunterphillips.Realign</string>
+    <string>com.hinson.DeskPin</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleExecutable</key>
-    <string>Realign</string>
+    <string>DeskPin</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.1</string>
+    <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSAccessibilityUsageDescription</key>
-    <string>Realign saves and restores the positions and sizes of your windows.</string>
+    <string>DeskPin（桌钉）需要辅助功能权限以保存和恢复您的窗口位置与大小。</string>
 </dict>
 </plist>
-

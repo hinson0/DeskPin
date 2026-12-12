@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-@testable import Realign
+@testable import DeskPin
 
 @Suite("Coordinate conversion")
 struct CoordinatesTests {

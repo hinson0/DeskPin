@@ -4,19 +4,18 @@ import Foundation
 
 private func printHelp() {
     print("""
-    Realign — save and restore visible window layouts across displays
+    DeskPin（桌钉）— 多屏多桌面窗口布局保存与自动恢复工具
 
-    Usage:
-      Realign                     Run the menu bar app
-      Realign --save              Save the layout for the connected displays
-                                        (laptop layout when only the built-in is on)
-      Realign --restore           Restore per the shortcut target setting
-      Realign --restore laptop    Restore the laptop layout
-      Realign --restore multi     Restore the layout for the connected displays
-      Realign --list              List displays, visible standard windows and frames
-      Realign --help              Show this help
+    用法：
+      DeskPin                     启动菜单栏常驻应用
+      DeskPin --save              合并保存当前显示器组合的可见窗口布局
+      DeskPin --restore           按「快捷键目标」设置恢复布局
+      DeskPin --restore laptop    恢复笔记本单屏布局
+      DeskPin --restore multi     恢复当前外接屏组合的多屏布局
+      DeskPin --list              列出当前显示器及可见标准窗口坐标
+      DeskPin --help              显示此帮助信息
 
-    Global shortcuts: ⌃⌥⌘S saves, ⌃⌥⌘R restores (per the shortcut target).
+    全局快捷键：⌃⌥⌘S 合并保存，⌃⌥⌘R 恢复布局。
     """)
 }
 
@@ -44,26 +43,25 @@ if let command = arguments.first {
             print(try CaptureEngine.listDescription())
             exit(0)
         } catch {
-            fail("Realign list failed: \(error.localizedDescription)")
+            fail("DeskPin 列出窗口失败：\(error.localizedDescription)")
         }
 
     case "--save":
         requireAccessibility()
         do {
             let store = LayoutStore()
-            let (layout, slot) = try CaptureEngine.captureAndSave(store: store)
-            let destination = switch slot {
+            let result = try CaptureEngine.captureAndSave(store: store)
+            let destination = switch result.slot {
             case .laptop:
-                "the laptop layout"
+                "笔记本布局"
             case .multiDisplay(let count):
-                "the multi-display layout (\(count) external display\(count == 1 ? "" : "s"))"
+                "多屏布局（\(count) 台外接显示器）"
             }
-            let count = layout.windows.count
-            print("Saved \(count) window\(count == 1 ? "" : "s") to \(destination)")
+            print("已捕获 \(result.capturedWindowCount) 个窗口，合并后共保留 \(result.totalWindowCount) 个窗口 -> \(destination)")
             print(store.fileURL.path)
             exit(0)
         } catch {
-            fail("Realign save failed: \(error.localizedDescription)")
+            fail("DeskPin 保存布局失败：\(error.localizedDescription)")
         }
 
     case "--restore":
@@ -74,14 +72,14 @@ if let command = arguments.first {
             do {
                 target = try RestoreEngine.shortcutTarget()
             } catch {
-                fail("Realign restore failed: \(error.localizedDescription)")
+                fail("DeskPin 恢复布局失败：\(error.localizedDescription)")
             }
         case "laptop":
             target = .laptop
         case "multi":
             target = .multiDisplay
         case let other?:
-            FileHandle.standardError.write(Data("Unknown restore target: \(other)\n".utf8))
+            FileHandle.standardError.write(Data("未知的恢复目标：\(other)\n".utf8))
             printHelp()
             exit(1)
         }
@@ -91,7 +89,7 @@ if let command = arguments.first {
 
     default:
         FileHandle.standardError.write(
-            Data("Unknown argument: \(command)\n".utf8)
+            Data("未知参数：\(command)\n".utf8)
         )
         printHelp()
         exit(1)
@@ -102,4 +100,3 @@ let application = NSApplication.shared
 let delegate = AppDelegate()
 application.delegate = delegate
 application.run()
-

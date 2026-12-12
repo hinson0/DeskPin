@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
-@testable import Realign
+@testable import DeskPin
 
 @Suite("Window matching and persistence")
 struct MatchingTests {
@@ -306,7 +306,7 @@ struct MatchingTests {
 
     private func makeStore() -> (LayoutStore, URL) {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("RealignTests-\(UUID().uuidString)")
+            .appendingPathComponent("DeskPinTests-\(UUID().uuidString)")
         let store = LayoutStore(fileURL: directory.appendingPathComponent("layouts.json"))
         return (store, directory)
     }

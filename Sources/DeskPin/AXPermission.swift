@@ -15,8 +15,7 @@ enum AXPermission {
     }
 
     static let instructions = """
-    Realign needs Accessibility access to inspect and move windows.
-    Open System Settings → Privacy & Security → Accessibility, enable Realign
-    (or the terminal running this CLI), then run the command again.
+    DeskPin（桌钉）需要「辅助功能」权限来查看和调整窗口位置。
+    请前往：系统设置 → 隐私与安全性 → 辅助功能，开启 DeskPin（或在终端运行时开启当前终端），然后重试。
     """
 }

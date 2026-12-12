@@ -25,6 +25,10 @@ struct RestoreReport: Equatable, Sendable, CustomStringConvertible {
     var reasons: [String] = []
     /// Which layout was selected; nil when none was.
     var target: Target? = nil
+    /// Bundle IDs of saved apps whose windows on the active Space completed restore.
+    var handledBundleIDs: Set<String> = []
+    /// Saved bundle IDs currently running as regular apps (eligible across Spaces).
+    var activeSavedBundleIDs: Set<String> = []
 
     enum Target: Equatable, Sendable, CustomStringConvertible {
         case laptop
@@ -32,8 +36,8 @@ struct RestoreReport: Equatable, Sendable, CustomStringConvertible {
 
         var description: String {
             switch self {
-            case .laptop: "laptop layout"
-            case .multiDisplay: "multi-display layout"
+            case .laptop: "笔记本布局"
+            case .multiDisplay: "多屏布局"
             }
         }
     }
@@ -42,8 +46,8 @@ struct RestoreReport: Equatable, Sendable, CustomStringConvertible {
     var applied: Bool { target != nil }
 
     var summary: String {
-        let counts = "Restored \(restored), skipped \(skipped), failed \(failed)"
-        return target.map { "\(counts) (\($0))" } ?? counts
+        let counts = "已恢复 \(restored) 个，跳过 \(skipped) 个，失败 \(failed) 个"
+        return target.map { "\(counts)（\($0)）" } ?? counts
     }
 
     var description: String {
@@ -54,7 +58,7 @@ struct RestoreReport: Equatable, Sendable, CustomStringConvertible {
 enum RestoreTarget: Equatable, Sendable {
     case laptop
     case multiDisplay
-    /// Multi-display layout for the connected displays, else laptop.
+    /// Multi-display layout for the current display set, else laptop.
     case connectedDisplays
     /// Automatic restore after the display set changes: the laptop layout when
     /// only the built-in is connected, else the multi-display layout for the
@@ -127,6 +131,15 @@ enum RestoreEngine {
         }
     }
 
+    /// Filters `windows` to exclude already-handled apps and builds matching inputs.
+    static func remainingWindows(
+        from windows: [WindowRecord],
+        excludingBundleIDs: Set<String>
+    ) -> [WindowRecord] {
+        guard !excludingBundleIDs.isEmpty else { return windows }
+        return windows.filter { !excludingBundleIDs.contains($0.bundleID) }
+    }
+
     /// The target the global shortcut and bare `--restore` use.
     @MainActor
     static func shortcutTarget(store: LayoutStore = LayoutStore()) throws -> RestoreTarget {
@@ -148,13 +161,11 @@ enum RestoreEngine {
             let sameKind = (live.info.vendor == info.vendor && live.info.model == info.model)
                 || (info.isBuiltIn && live.info.isBuiltIn)
             if live.info.uuid != info.uuid && !sameKind {
-                return "\(info.name) not connected; placing its windows on " +
-                    "\(live.info.name) without scaling."
+                return "显示器「\(info.name)」未连接，其窗口将直接放置到「\(live.info.name)」上（不按比例缩放）。"
             }
             guard !sizesMatch(info.size, live.info.size) else { return nil }
-            let onto = live.info.uuid == info.uuid ? "" : " (using \(live.info.name))"
-            return "\(info.name) size changed from \(format(info.size)) " +
-                "to \(format(live.info.size))\(onto); applying saved points without scaling."
+            let onto = live.info.uuid == info.uuid ? "" : "（当前映射到「\(live.info.name)」）"
+            return "显示器「\(info.name)」尺寸由 \(format(info.size)) 变为 \(format(live.info.size))\(onto)，将直接按原坐标恢复。"
         }
     }
 
@@ -201,17 +212,25 @@ enum RestoreEngine {
     @MainActor
     static func restore(
         target: RestoreTarget,
+        excludingBundleIDs: Set<String> = [],
+        isIncrementalSpaceRestore: Bool = false,
+        preloadedConfiguration: DisplayConfiguration? = nil,
+        preloadedLibrary: LayoutLibrary? = nil,
         store: LayoutStore = LayoutStore()
     ) -> RestoreReport {
         var report = RestoreReport()
-        let configuration = DisplayConfiguration.current()
+        let configuration = preloadedConfiguration ?? DisplayConfiguration.current()
         let library: LayoutLibrary
-        do {
-            library = try store.load(builtIn: configuration.builtIn?.info) ?? LayoutLibrary()
-        } catch {
-            report.failed += 1
-            report.reasons.append("Could not load layouts: \(error.localizedDescription)")
-            return report
+        if let preloadedLibrary {
+            library = preloadedLibrary
+        } else {
+            do {
+                library = try store.load(builtIn: configuration.builtIn?.info) ?? LayoutLibrary()
+            } catch {
+                report.failed += 1
+                report.reasons.append("无法读取布局文件：\(error.localizedDescription)")
+                return report
+            }
         }
 
         let layout: Layout
@@ -223,13 +242,29 @@ enum RestoreEngine {
             layout = selected
             report.target = .multiDisplay
         case .noLaptopLayout:
-            report.reasons.append("No laptop layout saved.")
+            report.reasons.append("尚未保存笔记本单屏布局。")
             return report
         case .noExternalDisplays:
-            report.reasons.append("No external displays connected.")
+            report.reasons.append("当前未连接外接显示器。")
             return report
         case .noMatchingLayout:
-            report.reasons.append("No layout saved for the connected displays.")
+            report.reasons.append("未找到当前显示器组合对应的已保存布局。")
+            return report
+        }
+
+        let runningBundleIDs = Set(
+            NSWorkspace.shared.runningApplications
+                .filter { $0.activationPolicy == .regular && !$0.isTerminated }
+                .compactMap(\.bundleIdentifier)
+        )
+        let savedIDs = Set(layout.windows.map(\.bundleID))
+        report.activeSavedBundleIDs = savedIDs.intersection(runningBundleIDs)
+
+        let targetWindows = remainingWindows(
+            from: layout.windows,
+            excludingBundleIDs: excludingBundleIDs
+        )
+        if targetWindows.isEmpty {
             return report
         }
 
@@ -237,18 +272,65 @@ enum RestoreEngine {
         if anchors.isEmpty && !layout.displays.isEmpty {
             let selectedLaptop = report.target == .laptop
             report.target = nil
-            report.skipped = layout.windows.count
+            report.skipped = targetWindows.count
             if selectedLaptop && configuration.builtIn == nil {
-                report.reasons.append(
-                    "Laptop layout needs the built-in display (lid closed?); nothing to restore."
-                )
+                report.reasons.append("笔记本布局需要内建屏幕亮起（可能正处于合盖模式），本次跳过恢复。")
             } else {
-                report.reasons.append("No saved display is connected; nothing to restore.")
+                report.reasons.append("已保存的显示器均未连接，本次无可恢复目标。")
             }
             return report
         }
         report.reasons.append(contentsOf: sizeWarnings(saved: layout.displays, resolved: anchors))
 
+        let (liveDescriptors, liveWindows) = collectLiveWindows()
+        let matching = match(saved: targetWindows, live: liveDescriptors)
+
+        // When restoring incrementally across Spaces, do not penalize apps
+        // whose windows live on another Space.
+        if !isIncrementalSpaceRestore {
+            report.skipped += matching.unmatchedSaved.count
+            for record in matching.unmatchedSaved {
+                report.reasons.append(
+                    "跳过 \(record.appName) 窗口 \(record.indexInApp)：当前桌面未找到对应窗口。"
+                )
+            }
+        }
+
+        var anchored: [AnchoredMatch] = []
+        for match in matching.matches {
+            if let anchor = anchors[match.saved.displayUUID] {
+                anchored.append(AnchoredMatch(match: match, anchor: anchor))
+            } else {
+                let name = layout.displays
+                    .first { $0.uuid == match.saved.displayUUID }?
+                    .name ?? match.saved.displayUUID
+                report.skipped += 1
+                report.reasons.append(
+                    "跳过 \(match.saved.appName) 窗口 \(match.saved.indexInApp)：目标显示器「\(name)」未连接。"
+                )
+            }
+        }
+
+        let unmatchedBundleIDs = Set(matching.unmatchedSaved.map(\.bundleID))
+        let bundleIDs = orderedUnique(anchored.map { $0.match.saved.bundleID })
+        for bundleID in bundleIDs {
+            let appMatches = anchored.filter { $0.match.saved.bundleID == bundleID }
+            let allMatchedSucceeded = apply(
+                appMatches: appMatches,
+                liveWindows: liveWindows,
+                report: &report
+            )
+            // Only mark a bundleID handled if all of its saved windows were
+            // visible on this Space and finished cleanly (or were fullscreen).
+            if allMatchedSucceeded && !unmatchedBundleIDs.contains(bundleID) {
+                report.handledBundleIDs.insert(bundleID)
+            }
+        }
+        return report
+    }
+
+    @MainActor
+    private static func collectLiveWindows() -> ([LiveWindowDescriptor], [LiveWindowDescriptor: AXWindow]) {
         let groups = WindowEnumerator.visibleStandardWindows()
         var liveDescriptors: [LiveWindowDescriptor] = []
         var liveWindows: [LiveWindowDescriptor: AXWindow] = [:]
@@ -265,42 +347,7 @@ enum RestoreEngine {
                 liveWindows[descriptor] = window
             }
         }
-
-        // Match before dropping unresolved records so nth-saved still pairs
-        // with nth-live when one of an app's displays is missing.
-        let matching = match(saved: layout.windows, live: liveDescriptors)
-        report.skipped += matching.unmatchedSaved.count
-        for record in matching.unmatchedSaved {
-            report.reasons.append(
-                "Skipped \(record.appName) window \(record.indexInApp): no matching live window."
-            )
-        }
-
-        var anchored: [AnchoredMatch] = []
-        for match in matching.matches {
-            if let anchor = anchors[match.saved.displayUUID] {
-                anchored.append(AnchoredMatch(match: match, anchor: anchor))
-            } else {
-                let name = layout.displays
-                    .first { $0.uuid == match.saved.displayUUID }?
-                    .name ?? match.saved.displayUUID
-                report.skipped += 1
-                report.reasons.append(
-                    "Skipped \(match.saved.appName) window \(match.saved.indexInApp): " +
-                    "display \(name) not connected."
-                )
-            }
-        }
-
-        let bundleIDs = orderedUnique(anchored.map { $0.match.saved.bundleID })
-        for bundleID in bundleIDs {
-            apply(
-                appMatches: anchored.filter { $0.match.saved.bundleID == bundleID },
-                liveWindows: liveWindows,
-                report: &report
-            )
-        }
-        return report
+        return (liveDescriptors, liveWindows)
     }
 
     private struct AnchoredMatch {
@@ -313,10 +360,10 @@ enum RestoreEngine {
         appMatches: [AnchoredMatch],
         liveWindows: [LiveWindowDescriptor: AXWindow],
         report: inout RestoreReport
-    ) {
+    ) -> Bool {
         guard let firstMatch = appMatches.first,
               let firstWindow = liveWindows[firstMatch.match.live] else {
-            return
+            return false
         }
         let enhancedWasEnabled = firstWindow.enhancedUserInterface == true
         if enhancedWasEnabled {
@@ -328,19 +375,21 @@ enum RestoreEngine {
             }
         }
 
+        var allHandledCleanly = true
         for anchoredMatch in appMatches {
             let match = anchoredMatch.match
             guard let window = liveWindows[match.live] else {
                 report.skipped += 1
                 report.reasons.append(
-                    "Skipped \(match.saved.appName) window \(match.saved.indexInApp): disappeared."
+                    "跳过 \(match.saved.appName) 窗口 \(match.saved.indexInApp)：窗口已消失。"
                 )
+                allHandledCleanly = false
                 continue
             }
             if window.isFullscreen {
                 report.skipped += 1
                 report.reasons.append(
-                    "Skipped \(match.saved.appName) window \(match.saved.indexInApp): fullscreen."
+                    "跳过 \(match.saved.appName) 窗口 \(match.saved.indexInApp)：处于全屏状态。"
                 )
                 continue
             }
@@ -353,11 +402,12 @@ enum RestoreEngine {
             } else {
                 report.failed += 1
                 report.reasons.append(
-                    "Failed \(match.saved.appName) window \(match.saved.indexInApp): " +
-                    "frame did not match after bounded retries."
+                    "失败 \(match.saved.appName) 窗口 \(match.saved.indexInApp)：多次重试后位置/大小仍未对齐。"
                 )
+                allHandledCleanly = false
             }
         }
+        return allHandledCleanly
     }
 
     private static func applyAndVerify(window: AXWindow, target: CGRect) -> Bool {
@@ -403,4 +453,3 @@ enum RestoreEngine {
         return values.filter { seen.insert($0).inserted }
     }
 }
-
