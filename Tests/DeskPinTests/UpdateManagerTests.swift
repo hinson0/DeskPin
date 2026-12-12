@@ -130,15 +130,6 @@ struct UpdateManagerTests {
         #expect(UpdateManager.findAppBundle(in: base)?.lastPathComponent == "DeskPin.app")
     }
 
-    @Test func remainingWindowsExcludesHandledApps() {
-        let windows = [
-            WindowRecord(bundleID: "a", appName: "A", title: "", indexInApp: 0, displayUUID: "D", frame: .zero),
-            WindowRecord(bundleID: "b", appName: "B", title: "", indexInApp: 0, displayUUID: "D", frame: .zero),
-        ]
-        let remaining = RestoreEngine.remainingWindows(from: windows, excludingBundleIDs: ["a"])
-        #expect(remaining.map(\.bundleID) == ["b"])
-    }
-
     @Test func updateScriptQuotesPathsAndIncludesCleanupTrap() {
         let script = UpdateManager.buildUpdateScript(
             oldPID: 1234,

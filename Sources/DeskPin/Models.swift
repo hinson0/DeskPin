@@ -22,6 +22,8 @@ struct WindowRecord: Codable, Equatable, Sendable {
     var displayUUID: String
     /// Anchor-display-relative, top-left-origin coordinates in points.
     var frame: CGRect
+    /// 1-based desktop Space index when captured, or `nil` for legacy/unknown Space.
+    var spaceIndex: Int? = nil
 }
 
 struct Layout: Codable, Equatable, Sendable {
@@ -35,6 +37,12 @@ struct SavedAppSummary: Equatable, Sendable {
     var appName: String
     var windowCount: Int
     var displaySummary: String
+    var spaceIndex: Int? = nil
+}
+
+struct SavedSpaceGroup: Equatable, Sendable {
+    var spaceIndex: Int?
+    var apps: [SavedAppSummary]
 }
 
 enum ShortcutTarget: String, Codable, Sendable {
@@ -55,7 +63,7 @@ struct LayoutLibrary: Codable, Equatable, Sendable {
     var multiDisplay: [String: Layout] = [:]
     /// Restore automatically when the connected display set changes.
     var autoRestore: Bool = false
-    /// Restore unrestored apps once per cycle when switching macOS Spaces.
+    /// Restore unrestored spaces/apps once per cycle when switching macOS Spaces.
     var autoRestoreOnSpaceChange: Bool = true
 }
 
@@ -76,10 +84,7 @@ extension LayoutLibrary {
     }
 
     /// Stores `layout` in the laptop slot when only the built-in is connected,
-    /// else under the live fingerprint. Other entries with the same hardware
-    /// signature (e.g. a different dock with the same monitor model) are left
-    /// alone: `DisplayConfiguration.matchingKey`'s newest-`savedAt` fallback
-    /// already keeps a stale entry from shadowing this one.
+    /// else under the live fingerprint.
     mutating func store(_ layout: Layout, for configuration: DisplayConfiguration) -> SaveSlot {
         if configuration.isLaptopOnly {
             laptop = layout
@@ -89,22 +94,54 @@ extension LayoutLibrary {
         return .multiDisplay(externalCount: configuration.externalCount)
     }
 
-    /// Incrementally merges `layout` into the active slot by `bundleID`.
-    /// Apps present in `layout.windows` replace their previous records; apps
-    /// absent from this capture (e.g. on another Space or currently closed) are
-    /// preserved intact. If the previous layout was matched via signature fallback
-    /// under an old UUID key, it is migrated cleanly to `configuration.fingerprint`.
+    /// Saves `layout` into the active display configuration slot:
+    /// - When `spaceIndex` is known: replaces only `spaceIndex`'s snapshot (removing
+    ///   apps closed on that Space and migrating captured apps out of legacy `nil`
+    ///   records) while leaving every other Space untouched.
+    /// - When `spaceIndex` is nil (fallback): merges only among `spaceIndex == nil`
+    ///   records by `bundleID`, preserving existing per-Space snapshots intact.
     @discardableResult
-    mutating func merge(_ layout: Layout, for configuration: DisplayConfiguration) -> SaveSlot {
+    mutating func merge(
+        _ layout: Layout,
+        spaceIndex: Int? = nil,
+        for configuration: DisplayConfiguration
+    ) -> SaveSlot {
+        let stampedWindows: [WindowRecord] = layout.windows.map { record in
+            var copy = record
+            if let spaceIndex {
+                copy.spaceIndex = spaceIndex
+            }
+            return copy
+        }
+        let stampedLayout = Layout(
+            savedAt: layout.savedAt,
+            displays: layout.displays,
+            windows: stampedWindows
+        )
+
         guard let existing = activeLayout(for: configuration) else {
-            return store(layout, for: configuration)
+            if stampedLayout.windows.isEmpty {
+                return configuration.isLaptopOnly
+                    ? .laptop
+                    : .multiDisplay(externalCount: configuration.externalCount)
+            }
+            return store(stampedLayout, for: configuration)
         }
 
-        let updatedBundleIDs = Set(layout.windows.map(\.bundleID))
+        let capturedBundleIDs = Set(stampedWindows.map(\.bundleID))
         let resolvedDisplays = configuration.resolveAll(existing.displays)
 
         let preservedWindows: [WindowRecord] = existing.windows.compactMap { record in
-            guard !updatedBundleIDs.contains(record.bundleID) else { return nil }
+            if let spaceIndex {
+                if let recordSpace = record.spaceIndex {
+                    guard recordSpace != spaceIndex else { return nil }
+                } else if capturedBundleIDs.contains(record.bundleID) {
+                    return nil
+                }
+            } else if record.spaceIndex == nil && capturedBundleIDs.contains(record.bundleID) {
+                return nil
+            }
+
             var copy = record
             if let liveDisplay = resolvedDisplays[record.displayUUID] {
                 copy.displayUUID = liveDisplay.info.uuid
@@ -112,7 +149,22 @@ extension LayoutLibrary {
             return copy
         }
 
-        var mergedDisplays = layout.displays
+        let combinedWindows = preservedWindows + stampedWindows
+        if let oldKey = activeMultiDisplayKey(for: configuration),
+           oldKey != configuration.fingerprint {
+            multiDisplay.removeValue(forKey: oldKey)
+        }
+
+        if combinedWindows.isEmpty {
+            if configuration.isLaptopOnly {
+                laptop = nil
+                return .laptop
+            }
+            multiDisplay.removeValue(forKey: configuration.fingerprint)
+            return .multiDisplay(externalCount: configuration.externalCount)
+        }
+
+        var mergedDisplays = stampedLayout.displays
         var knownDisplayUUIDs = Set(mergedDisplays.map(\.uuid))
         for record in preservedWindows where !knownDisplayUUIDs.contains(record.displayUUID) {
             if let oldDisplay = existing.displays.first(where: { $0.uuid == record.displayUUID }) {
@@ -122,32 +174,46 @@ extension LayoutLibrary {
         }
 
         let merged = Layout(
-            savedAt: layout.savedAt,
+            savedAt: stampedLayout.savedAt,
             displays: mergedDisplays,
-            windows: preservedWindows + layout.windows
+            windows: combinedWindows
         )
-
-        if let oldKey = activeMultiDisplayKey(for: configuration),
-           oldKey != configuration.fingerprint {
-            multiDisplay.removeValue(forKey: oldKey)
-        }
         return store(merged, for: configuration)
     }
 
-    /// Removes all saved window records for `bundleID` from the active slot.
-    /// Removes the slot altogether if no windows remain.
+    /// Removes saved window records for `(bundleID, spaceIndex)` from the active slot.
+    /// Cleans up the slot if empty.
     @discardableResult
-    mutating func removeApp(bundleID: String, for configuration: DisplayConfiguration) -> Bool {
+    mutating func removeApp(
+        bundleID: String,
+        spaceIndex: Int? = nil,
+        for configuration: DisplayConfiguration
+    ) -> Bool {
         mutateActiveLayout(for: configuration) { layout in
-            guard layout.windows.contains(where: { $0.bundleID == bundleID }) else {
+            let matches: (WindowRecord) -> Bool = {
+                $0.bundleID == bundleID && $0.spaceIndex == spaceIndex
+            }
+            guard layout.windows.contains(where: matches) else {
                 return false
             }
-            layout.windows.removeAll { $0.bundleID == bundleID }
+            layout.windows.removeAll(where: matches)
             return true
         }
     }
 
-    /// Clears the saved layout for the active display configuration.
+    /// Removes all saved window records belonging to `spaceIndex` from the active slot.
+    @discardableResult
+    mutating func clearSpace(_ spaceIndex: Int?, for configuration: DisplayConfiguration) -> Bool {
+        mutateActiveLayout(for: configuration) { layout in
+            guard layout.windows.contains(where: { $0.spaceIndex == spaceIndex }) else {
+                return false
+            }
+            layout.windows.removeAll { $0.spaceIndex == spaceIndex }
+            return true
+        }
+    }
+
+    /// Clears the entire saved layout for the active display configuration.
     @discardableResult
     mutating func clearLayout(for configuration: DisplayConfiguration) -> Bool {
         mutateActiveLayout(for: configuration) { layout in
@@ -156,50 +222,93 @@ extension LayoutLibrary {
         }
     }
 
-    /// Summarizes saved apps in the active slot in stable capture order.
-    func savedApps(for configuration: DisplayConfiguration) -> [SavedAppSummary] {
+    /// Groups saved apps by desktop Space (ascending 1, 2, ... then legacy `nil`),
+    /// and sorts within each group with external display (`副屏`) before primary (`主屏`).
+    func savedAppGroups(for configuration: DisplayConfiguration) -> [SavedSpaceGroup] {
         guard let layout = activeLayout(for: configuration) else { return [] }
-        let displaysByUUID = Dictionary(uniqueKeysWithValues: layout.displays.map { ($0.uuid, $0) })
+        let displaysByUUID = Dictionary(
+            layout.displays.map { ($0.uuid, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
-        var orderedBundleIDs: [String] = []
-        var grouped: [String: [WindowRecord]] = [:]
+        var spaceKeys: [Int?] = []
+        var recordsBySpace: [Int?: [WindowRecord]] = [:]
         for record in layout.windows {
-            if grouped[record.bundleID] == nil {
-                orderedBundleIDs.append(record.bundleID)
+            if recordsBySpace[record.spaceIndex] == nil {
+                spaceKeys.append(record.spaceIndex)
             }
-            grouped[record.bundleID, default: []].append(record)
+            recordsBySpace[record.spaceIndex, default: []].append(record)
         }
 
-        return orderedBundleIDs.compactMap { bundleID in
-            guard let records = grouped[bundleID], let first = records.first else { return nil }
-            var hasBuiltIn = false
-            var hasExternal = false
+        let sortedSpaces = spaceKeys.sorted { lhs, rhs in
+            switch (lhs, rhs) {
+            case (let l?, let r?): return l < r
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return false
+            }
+        }
+
+        return sortedSpaces.compactMap { spaceIndex in
+            guard let records = recordsBySpace[spaceIndex], !records.isEmpty else { return nil }
+            var orderedBundleIDs: [String] = []
+            var grouped: [String: [WindowRecord]] = [:]
             for record in records {
-                if let info = displaysByUUID[record.displayUUID] {
-                    if info.isBuiltIn {
-                        hasBuiltIn = true
-                    } else {
-                        hasExternal = true
+                if grouped[record.bundleID] == nil {
+                    orderedBundleIDs.append(record.bundleID)
+                }
+                grouped[record.bundleID, default: []].append(record)
+            }
+
+            let ranked: [(summary: SavedAppSummary, priority: Int)] = orderedBundleIDs.compactMap { bundleID in
+                guard let appRecords = grouped[bundleID], let first = appRecords.first else {
+                    return nil
+                }
+                var hasBuiltIn = false
+                var hasExternal = false
+                for record in appRecords {
+                    if let info = displaysByUUID[record.displayUUID] {
+                        if info.isBuiltIn {
+                            hasBuiltIn = true
+                        } else {
+                            hasExternal = true
+                        }
                     }
                 }
+                let displaySummary: String
+                let priority: Int
+                switch (hasBuiltIn, hasExternal) {
+                case (false, true):
+                    displaySummary = "副屏"
+                    priority = 0
+                case (true, true):
+                    displaySummary = "主屏+副屏"
+                    priority = 1
+                case (true, false):
+                    displaySummary = "主屏"
+                    priority = 2
+                case (false, false):
+                    displaySummary = "未知屏幕"
+                    priority = 3
+                }
+                let summary = SavedAppSummary(
+                    bundleID: bundleID,
+                    appName: first.appName,
+                    windowCount: appRecords.count,
+                    displaySummary: displaySummary,
+                    spaceIndex: spaceIndex
+                )
+                return (summary, priority)
             }
-            let displaySummary: String
-            switch (hasBuiltIn, hasExternal) {
-            case (true, true):
-                displaySummary = "主屏+副屏"
-            case (false, true):
-                displaySummary = "副屏"
-            case (true, false):
-                displaySummary = "笔记本"
-            case (false, false):
-                displaySummary = "未知屏幕"
-            }
-            return SavedAppSummary(
-                bundleID: bundleID,
-                appName: first.appName,
-                windowCount: records.count,
-                displaySummary: displaySummary
-            )
+
+            let sortedSummaries = ranked.enumerated().sorted { lhs, rhs in
+                if lhs.element.priority != rhs.element.priority {
+                    return lhs.element.priority < rhs.element.priority
+                }
+                return lhs.offset < rhs.offset
+            }.map(\.element.summary)
+
+            return SavedSpaceGroup(spaceIndex: spaceIndex, apps: sortedSummaries)
         }
     }
 

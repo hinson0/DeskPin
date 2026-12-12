@@ -197,7 +197,7 @@ struct RestoreSelectionTests {
         #expect(report.applied)
         #expect(report.summary == "已恢复 5 个，跳过 1 个，失败 0 个（多屏布局）")
         report.target = .laptop
-        #expect(report.summary == "已恢复 5 个，跳过 1 个，失败 0 个（笔记本布局）")
+        #expect(report.summary == "已恢复 5 个，跳过 1 个，失败 0 个（主屏布局）")
     }
 
     @Test func builtInFallbackWarnsOncePerDisplay() {
@@ -310,6 +310,55 @@ struct RestoreSelectionTests {
         for record in selected.windows {
             #expect(resolved[record.displayUUID] == DisplaysTests.builtIn)
         }
+    }
+
+    // MARK: - Space filtering
+
+    @Test func windowsForSpaceSelectsExactSpaceAndUnmigratedLegacyOnly() {
+        let windows = [
+            WindowRecord(bundleID: "chrome", appName: "Chrome", title: "", indexInApp: 0, displayUUID: "D", frame: .zero, spaceIndex: 1),
+            WindowRecord(bundleID: "chrome", appName: "Chrome", title: "", indexInApp: 0, displayUUID: "B", frame: .zero, spaceIndex: 2),
+            WindowRecord(bundleID: "legacyOnly", appName: "Legacy", title: "", indexInApp: 0, displayUUID: "D", frame: .zero, spaceIndex: nil),
+        ]
+
+        let forSpace1 = RestoreEngine.windowsForSpace(from: windows, spaceIndex: 1)
+        #expect(forSpace1.map(\.displayUUID) == ["D", "D"])
+        #expect(forSpace1.map(\.bundleID) == ["chrome", "legacyOnly"])
+
+        // Excluding legacyOnly skips only legacy fallback, never per-space Chrome on Space 2.
+        let forSpace2 = RestoreEngine.windowsForSpace(
+            from: windows,
+            spaceIndex: 2,
+            excludingBundleIDs: ["chrome", "legacyOnly"]
+        )
+        #expect(forSpace2.map(\.displayUUID) == ["B"])
+        #expect(forSpace2.map(\.bundleID) == ["chrome"])
+
+        // Fullscreen ignores per-space snapshots so numbered Spaces never mix.
+        let fullscreen = RestoreEngine.windowsForSpace(from: windows, spaceLocation: .fullscreen)
+        #expect(fullscreen.map(\.bundleID) == ["legacyOnly"])
+
+        // Unavailable deduplicates to one canonical snapshot per bundleID.
+        let degradedAll = RestoreEngine.windowsForSpace(from: windows, spaceLocation: .unavailable)
+        #expect(degradedAll.map(\.displayUUID) == ["D", "D"])
+        #expect(degradedAll.map(\.bundleID) == ["chrome", "legacyOnly"])
+
+        // Unavailable respects excludingBundleIDs as fallback deduplication.
+        let degradedExcluded = RestoreEngine.windowsForSpace(
+            from: windows,
+            spaceLocation: .unavailable,
+            excludingBundleIDs: ["chrome"]
+        )
+        #expect(degradedExcluded.map(\.bundleID) == ["legacyOnly"])
+    }
+
+    @Test func remainingWindowsExcludesHandledApps() {
+        let windows = [
+            WindowRecord(bundleID: "a", appName: "A", title: "", indexInApp: 0, displayUUID: "D", frame: .zero),
+            WindowRecord(bundleID: "b", appName: "B", title: "", indexInApp: 0, displayUUID: "D", frame: .zero),
+        ]
+        let remaining = RestoreEngine.remainingWindows(from: windows, excludingBundleIDs: ["a"])
+        #expect(remaining.map(\.bundleID) == ["b"])
     }
 
     // MARK: - Helpers

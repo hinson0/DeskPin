@@ -5,7 +5,19 @@ import CoreGraphics
 /// delegating orchestration decisions to `AutoRestoreCoordinator`.
 @MainActor
 final class DisplayChangeWatcher: NSObject {
-    typealias RestoreOutcome = (handled: Set<String>, remainingCandidates: Set<String>)
+    struct RestoreOutcome: Equatable, Sendable {
+        var spaceLocation: SpaceDetector.SpaceLocation
+        var handledBundleIDs: Set<String>
+        var remainingCandidateSpaces: Set<Int>
+        var remainingLegacyBundleIDs: Set<String>
+
+        static let empty = RestoreOutcome(
+            spaceLocation: .unavailable,
+            handledBundleIDs: [],
+            remainingCandidateSpaces: [],
+            remainingLegacyBundleIDs: []
+        )
+    }
 
     private let displaySettleDelay: TimeInterval
     private let unlockSettleDelay: TimeInterval
@@ -99,8 +111,6 @@ final class DisplayChangeWatcher: NSObject {
     }
 
     @objc private func screenParametersChanged(_ notification: Notification) {
-        // Cancel pending Space-switch settle so a display plug transition never
-        // races with a stale Space cycle before the 1.5s display settle fires.
         spaceTimer?.invalidate()
         spaceTimer = nil
         scheduleTimer(&displayTimer, delay: displaySettleDelay) { [weak self] in
@@ -123,6 +133,7 @@ final class DisplayChangeWatcher: NSObject {
     }
 
     @objc private func activeSpaceChanged(_ notification: Notification) {
+        guard displayTimer == nil else { return }
         scheduleTimer(&spaceTimer, delay: spaceSettleDelay) { [weak self] in
             self?.settleSpaceChange()
         }
@@ -143,40 +154,64 @@ final class DisplayChangeWatcher: NSObject {
 
     private func settleDisplayChange() {
         displayTimer = nil
-        let current = DisplayConfiguration.current().fingerprint
+        let configuration = DisplayConfiguration.current()
         let locked = Self.currentSessionScreenLocked()
+        let location = resolveCurrentSpaceLocation(for: configuration, locked: locked)
         let action = coordinator.displayConfigurationSettled(
-            current: current,
+            current: configuration.fingerprint,
             autoRestoreEnabled: isDisplayAutoRestoreEnabled(),
-            screenLocked: locked
+            screenLocked: locked,
+            spaceLocation: location
         )
         execute(action)
     }
 
     private func settleUnlock() {
         unlockTimer = nil
+        guard !Self.currentSessionScreenLocked() else { return }
+        if displayTimer != nil {
+            coordinator.screenDidUnlockWhileDisplaysSettling()
+            return
+        }
+        let location = resolveCurrentSpaceLocation(for: DisplayConfiguration.current(), locked: false)
         let action = coordinator.screenDidUnlock(
-            autoRestoreEnabled: isDisplayAutoRestoreEnabled()
+            autoRestoreEnabled: isDisplayAutoRestoreEnabled(),
+            spaceLocation: location
         )
         execute(action)
     }
 
     private func settleSpaceChange() {
         spaceTimer = nil
+        guard displayTimer == nil else { return }
         let locked = Self.currentSessionScreenLocked()
+        let location = resolveCurrentSpaceLocation(for: DisplayConfiguration.current(), locked: locked)
         let action = coordinator.activeSpaceDidChange(
             spaceRestoreEnabled: isSpaceAutoRestoreEnabled(),
+            spaceLocation: location,
             screenLocked: locked
         )
         execute(action)
     }
 
+    private func resolveCurrentSpaceLocation(
+        for configuration: DisplayConfiguration,
+        locked: Bool
+    ) -> SpaceDetector.SpaceLocation {
+        guard !locked else { return .unavailable }
+        return SpaceDetector.currentSpaceLocation(
+            preferredDisplayUUID: configuration.builtIn?.info.uuid
+        )
+    }
+
     private func execute(_ action: AutoRestoreCoordinator.Action) {
         guard action != .none else { return }
         let outcome = onAction(action)
-        coordinator.recordRestoredApps(
-            outcome.handled,
-            remainingCandidateBundleIDs: outcome.remainingCandidates
+        coordinator.recordRestoreOutcome(
+            spaceLocation: outcome.spaceLocation,
+            handledBundleIDs: outcome.handledBundleIDs,
+            remainingCandidateSpaces: outcome.remainingCandidateSpaces,
+            remainingLegacyBundleIDs: outcome.remainingLegacyBundleIDs
         )
     }
 

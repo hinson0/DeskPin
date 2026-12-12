@@ -27,8 +27,11 @@ struct RestoreReport: Equatable, Sendable, CustomStringConvertible {
     var target: Target? = nil
     /// Bundle IDs of saved apps whose windows on the active Space completed restore.
     var handledBundleIDs: Set<String> = []
-    /// Saved bundle IDs currently running as regular apps (eligible across Spaces).
-    var activeSavedBundleIDs: Set<String> = []
+    /// Desktop Space indices present in the selected layout.
+    var savedSpaceIndices: Set<Int> = []
+    /// Running regular apps that still have unmigrated (`spaceIndex == nil`) records
+    /// (or all active saved apps when Space detection is unavailable).
+    var activeLegacyBundleIDs: Set<String> = []
 
     enum Target: Equatable, Sendable, CustomStringConvertible {
         case laptop
@@ -36,7 +39,7 @@ struct RestoreReport: Equatable, Sendable, CustomStringConvertible {
 
         var description: String {
             switch self {
-            case .laptop: "笔记本布局"
+            case .laptop: "主屏布局"
             case .multiDisplay: "多屏布局"
             }
         }
@@ -131,7 +134,62 @@ enum RestoreEngine {
         }
     }
 
-    /// Filters `windows` to exclude already-handled apps and builds matching inputs.
+    /// Selects saved windows applicable to `spaceIndex`:
+    /// - When `spaceIndex` is known: exact `spaceIndex` records (ignoring `excludingBundleIDs`
+    ///   so shared `bundleID`s still restore independently on each Space), plus any
+    /// Filters saved windows for the target Space location:
+    /// - `.desktop(spaceIndex)`: exact Space records plus unmigrated legacy (`nil`) fallback.
+    /// - `.fullscreen`: legacy (`nil`) records only, never mixing numbered Space snapshots.
+    /// - `.unavailable`: one canonical snapshot per `bundleID` (`nil` if present, else lowest `spaceIndex`).
+    static func windowsForSpace(
+        from windows: [WindowRecord],
+        spaceLocation: SpaceDetector.SpaceLocation,
+        excludingBundleIDs: Set<String> = []
+    ) -> [WindowRecord] {
+        switch spaceLocation {
+        case .desktop(let spaceIndex):
+            let exact = windows.filter { $0.spaceIndex == spaceIndex }
+            let exactBundleIDs = Set(exact.map(\.bundleID))
+            let legacyFallback = windows.filter {
+                $0.spaceIndex == nil
+                    && !exactBundleIDs.contains($0.bundleID)
+                    && !excludingBundleIDs.contains($0.bundleID)
+            }
+            return exact + legacyFallback
+
+        case .fullscreen:
+            return windows.filter {
+                $0.spaceIndex == nil && !excludingBundleIDs.contains($0.bundleID)
+            }
+
+        case .unavailable:
+            let remaining = remainingWindows(from: windows, excludingBundleIDs: excludingBundleIDs)
+            var result: [WindowRecord] = []
+            for bundleID in orderedUnique(remaining.map(\.bundleID)) {
+                let appRecords = remaining.filter { $0.bundleID == bundleID }
+                let canonicalSpace: Int? = appRecords.contains(where: { $0.spaceIndex == nil })
+                    ? nil
+                    : appRecords.compactMap(\.spaceIndex).min()
+                result.append(contentsOf: appRecords.filter { $0.spaceIndex == canonicalSpace })
+            }
+            return result
+        }
+    }
+
+    /// Convenience wrapper preserved for Space-index callers/tests.
+    static func windowsForSpace(
+        from windows: [WindowRecord],
+        spaceIndex: Int?,
+        excludingBundleIDs: Set<String> = []
+    ) -> [WindowRecord] {
+        windowsForSpace(
+            from: windows,
+            spaceLocation: spaceIndex.map(SpaceDetector.SpaceLocation.desktop) ?? .unavailable,
+            excludingBundleIDs: excludingBundleIDs
+        )
+    }
+
+    /// Filters `windows` to exclude already-handled apps.
     static func remainingWindows(
         from windows: [WindowRecord],
         excludingBundleIDs: Set<String>
@@ -212,6 +270,7 @@ enum RestoreEngine {
     @MainActor
     static func restore(
         target: RestoreTarget,
+        spaceLocation: SpaceDetector.SpaceLocation = .unavailable,
         excludingBundleIDs: Set<String> = [],
         isIncrementalSpaceRestore: Bool = false,
         preloadedConfiguration: DisplayConfiguration? = nil,
@@ -242,7 +301,7 @@ enum RestoreEngine {
             layout = selected
             report.target = .multiDisplay
         case .noLaptopLayout:
-            report.reasons.append("尚未保存笔记本单屏布局。")
+            report.reasons.append("尚未保存主屏单屏布局。")
             return report
         case .noExternalDisplays:
             report.reasons.append("当前未连接外接显示器。")
@@ -257,14 +316,34 @@ enum RestoreEngine {
                 .filter { $0.activationPolicy == .regular && !$0.isTerminated }
                 .compactMap(\.bundleIdentifier)
         )
-        let savedIDs = Set(layout.windows.map(\.bundleID))
-        report.activeSavedBundleIDs = savedIDs.intersection(runningBundleIDs)
+        report.savedSpaceIndices = Set(layout.windows.compactMap(\.spaceIndex))
+        let legacyOrAllIDs: Set<String>
+        switch spaceLocation {
+        case .desktop, .fullscreen:
+            legacyOrAllIDs = Set(layout.windows.filter { $0.spaceIndex == nil }.map(\.bundleID))
+        case .unavailable:
+            legacyOrAllIDs = Set(layout.windows.map(\.bundleID))
+        }
+        report.activeLegacyBundleIDs = legacyOrAllIDs.intersection(runningBundleIDs)
 
-        let targetWindows = remainingWindows(
+        let targetWindows = windowsForSpace(
             from: layout.windows,
+            spaceLocation: spaceLocation,
             excludingBundleIDs: excludingBundleIDs
         )
         if targetWindows.isEmpty {
+            if !isIncrementalSpaceRestore, !layout.windows.isEmpty {
+                switch spaceLocation {
+                case .desktop(let spaceIndex):
+                    report.target = nil
+                    report.reasons.append("当前桌面（桌面 \(spaceIndex)）尚未保存布局。")
+                case .fullscreen:
+                    report.target = nil
+                    report.reasons.append("当前处于全屏空间，请切回桌面后再恢复。")
+                case .unavailable:
+                    break
+                }
+            }
             return report
         }
 
@@ -274,7 +353,7 @@ enum RestoreEngine {
             report.target = nil
             report.skipped = targetWindows.count
             if selectedLaptop && configuration.builtIn == nil {
-                report.reasons.append("笔记本布局需要内建屏幕亮起（可能正处于合盖模式），本次跳过恢复。")
+                report.reasons.append("主屏布局需要内建屏幕亮起（可能正处于合盖模式），本次跳过恢复。")
             } else {
                 report.reasons.append("已保存的显示器均未连接，本次无可恢复目标。")
             }
@@ -320,8 +399,6 @@ enum RestoreEngine {
                 liveWindows: liveWindows,
                 report: &report
             )
-            // Only mark a bundleID handled if all of its saved windows were
-            // visible on this Space and finished cleanly (or were fullscreen).
             if allMatchedSucceeded && !unmatchedBundleIDs.contains(bundleID) {
                 report.handledBundleIDs.insert(bundleID)
             }

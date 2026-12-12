@@ -48,7 +48,7 @@ mkdir -p "$CONTENTS/MacOS"
 cp "$BINARY" "$CONTENTS/MacOS/DeskPin"
 cp "Info.plist" "$CONTENTS/Info.plist"
 mkdir -p "$CONTENTS/Resources"
-cp assets/AppIcon.icns assets/MenuBarIcon.png assets/MenuBarIcon@2x.png "$CONTENTS/Resources/"
+cp assets/AppIcon.icns "$CONTENTS/Resources/"
 
 if has_identity "$DEV_SIGNING_NAME"; then
   echo "→ Signing with stable local identity: $DEV_SIGNING_NAME"
@@ -101,4 +101,4 @@ else
   echo "  Release:  ./build-app.sh release"
 fi
 echo "  恢复布局:  ⌃⌥⌘R"
-echo "  合并保存:  ⌃⌥⌘S"
+echo "  保存桌面:  ⌃⌥⌘S"
