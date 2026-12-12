@@ -134,25 +134,27 @@ enum RestoreEngine {
         }
     }
 
-    /// Selects saved windows applicable to `spaceIndex`, falling back to legacy
-    /// `spaceIndex == nil` records for apps not yet saved specifically for `spaceIndex`.
+    /// Selects saved windows applicable to `spaceIndex`:
+    /// - When `spaceIndex` is known: exact `spaceIndex` records (ignoring `excludingBundleIDs`
+    ///   so shared `bundleID`s still restore independently on each Space), plus any
+    ///   legacy `spaceIndex == nil` records not already overridden or excluded.
+    /// - When `spaceIndex` is nil: all records excluding `excludingBundleIDs`.
     static func windowsForSpace(
         from windows: [WindowRecord],
         spaceIndex: Int?,
         excludingBundleIDs: Set<String> = []
     ) -> [WindowRecord] {
-        let scoped: [WindowRecord]
         if let spaceIndex {
             let exact = windows.filter { $0.spaceIndex == spaceIndex }
             let exactBundleIDs = Set(exact.map(\.bundleID))
             let legacyFallback = windows.filter {
-                $0.spaceIndex == nil && !exactBundleIDs.contains($0.bundleID)
+                $0.spaceIndex == nil
+                    && !exactBundleIDs.contains($0.bundleID)
+                    && !excludingBundleIDs.contains($0.bundleID)
             }
-            scoped = exact + legacyFallback
-        } else {
-            scoped = windows
+            return exact + legacyFallback
         }
-        return remainingWindows(from: scoped, excludingBundleIDs: excludingBundleIDs)
+        return remainingWindows(from: windows, excludingBundleIDs: excludingBundleIDs)
     }
 
     /// Filters `windows` to exclude already-handled apps.

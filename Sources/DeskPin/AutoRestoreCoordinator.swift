@@ -51,12 +51,18 @@ struct AutoRestoreCoordinator: Equatable, Sendable {
         }
         guard !current.isEmpty else { return .none }
 
-        guard autoRestoreEnabled && !previousFingerprint.isEmpty && previousFingerprint != current else {
+        guard !previousFingerprint.isEmpty && previousFingerprint != current else {
             previousFingerprint = current
             return .none
         }
 
         previousFingerprint = current
+        guard autoRestoreEnabled else {
+            cycleActive = false
+            pendingRestoreAfterUnlock = false
+            return .none
+        }
+
         if isScreenLocked {
             pendingRestoreAfterUnlock = true
             return .none
@@ -83,7 +89,17 @@ struct AutoRestoreCoordinator: Equatable, Sendable {
             guard !restoredSpaceIndicesInCycle.contains(currentSpaceIndex) else {
                 return .none
             }
-            return .restoreOnSpaceSwitch(spaceIndex: currentSpaceIndex, excludingBundleIDs: [])
+            return .restoreOnSpaceSwitch(
+                spaceIndex: currentSpaceIndex,
+                excludingBundleIDs: restoredBundleIDsInCycle
+            )
+        }
+
+        // If we already know per-space tracking is active in this cycle (e.g.
+        // user just swiped onto a macOS Fullscreen Space where currentSpaceIndex
+        // is nil), wait until returning to a numbered desktop Space.
+        guard restoredSpaceIndicesInCycle.isEmpty else {
+            return .none
         }
 
         return .restoreOnSpaceSwitch(
@@ -103,12 +119,10 @@ struct AutoRestoreCoordinator: Equatable, Sendable {
         restoredBundleIDsInCycle.formUnion(handledBundleIDs)
         if let spaceIndex {
             restoredSpaceIndicesInCycle.insert(spaceIndex)
-            let spacesDone = remainingCandidateSpaces.isSubset(of: restoredSpaceIndicesInCycle)
-            let legacyDone = remainingLegacyBundleIDs.isSubset(of: restoredBundleIDsInCycle)
-            if spacesDone && legacyDone {
-                cycleActive = false
-            }
-        } else if remainingLegacyBundleIDs.isSubset(of: restoredBundleIDsInCycle) {
+        }
+        let spacesDone = remainingCandidateSpaces.isSubset(of: restoredSpaceIndicesInCycle)
+        let legacyDone = remainingLegacyBundleIDs.isSubset(of: restoredBundleIDsInCycle)
+        if spacesDone && legacyDone {
             cycleActive = false
         }
     }

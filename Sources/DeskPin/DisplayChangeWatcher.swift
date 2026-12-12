@@ -133,6 +133,7 @@ final class DisplayChangeWatcher: NSObject {
     }
 
     @objc private func activeSpaceChanged(_ notification: Notification) {
+        guard displayTimer == nil else { return }
         scheduleTimer(&spaceTimer, delay: spaceSettleDelay) { [weak self] in
             self?.settleSpaceChange()
         }
@@ -169,6 +170,7 @@ final class DisplayChangeWatcher: NSObject {
 
     private func settleUnlock() {
         unlockTimer = nil
+        guard !Self.currentSessionScreenLocked() else { return }
         let spaceIndex = SpaceDetector.currentDesktopSpaceIndex(
             preferredDisplayUUID: DisplayConfiguration.current().builtIn?.info.uuid
         )
@@ -181,6 +183,7 @@ final class DisplayChangeWatcher: NSObject {
 
     private func settleSpaceChange() {
         spaceTimer = nil
+        guard displayTimer == nil else { return }
         let locked = Self.currentSessionScreenLocked()
         let spaceIndex = locked ? nil : SpaceDetector.currentDesktopSpaceIndex(
             preferredDisplayUUID: DisplayConfiguration.current().builtIn?.info.uuid

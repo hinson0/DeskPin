@@ -312,6 +312,46 @@ struct RestoreSelectionTests {
         }
     }
 
+    // MARK: - Space filtering
+
+    @Test func windowsForSpaceSelectsExactSpaceAndUnmigratedLegacyOnly() {
+        let windows = [
+            WindowRecord(bundleID: "chrome", appName: "Chrome", title: "", indexInApp: 0, displayUUID: "D", frame: .zero, spaceIndex: 1),
+            WindowRecord(bundleID: "chrome", appName: "Chrome", title: "", indexInApp: 0, displayUUID: "B", frame: .zero, spaceIndex: 2),
+            WindowRecord(bundleID: "legacyOnly", appName: "Legacy", title: "", indexInApp: 0, displayUUID: "D", frame: .zero, spaceIndex: nil),
+        ]
+
+        let forSpace1 = RestoreEngine.windowsForSpace(from: windows, spaceIndex: 1)
+        #expect(forSpace1.map(\.displayUUID) == ["D", "D"])
+        #expect(forSpace1.map(\.bundleID) == ["chrome", "legacyOnly"])
+
+        // Excluding legacyOnly skips only legacy fallback, never per-space Chrome on Space 2.
+        let forSpace2 = RestoreEngine.windowsForSpace(
+            from: windows,
+            spaceIndex: 2,
+            excludingBundleIDs: ["chrome", "legacyOnly"]
+        )
+        #expect(forSpace2.map(\.displayUUID) == ["B"])
+        #expect(forSpace2.map(\.bundleID) == ["chrome"])
+
+        // Degraded nil spaceIndex selects all windows excluding already-handled apps.
+        let degraded = RestoreEngine.windowsForSpace(
+            from: windows,
+            spaceIndex: nil,
+            excludingBundleIDs: ["chrome"]
+        )
+        #expect(degraded.map(\.bundleID) == ["legacyOnly"])
+    }
+
+    @Test func remainingWindowsExcludesHandledApps() {
+        let windows = [
+            WindowRecord(bundleID: "a", appName: "A", title: "", indexInApp: 0, displayUUID: "D", frame: .zero),
+            WindowRecord(bundleID: "b", appName: "B", title: "", indexInApp: 0, displayUUID: "D", frame: .zero),
+        ]
+        let remaining = RestoreEngine.remainingWindows(from: windows, excludingBundleIDs: ["a"])
+        #expect(remaining.map(\.bundleID) == ["b"])
+    }
+
     // MARK: - Helpers
 
     private func select(

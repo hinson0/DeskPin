@@ -80,27 +80,38 @@ struct LayoutMergeTests {
         #expect(windows.filter { $0.bundleID == "com.microsoft.VSCode" }.map(\.spaceIndex) == [nil])
     }
 
-    @Test func fallbackMergeWhenSpaceIndexNilPreservesOtherApps() {
+    @Test func fallbackMergeWhenSpaceIndexNilPreservesPerSpaceSnapshots() {
         var library = LayoutLibrary()
-        let initial = Layout(
+        let space1 = Layout(
             savedAt: Date(timeIntervalSince1970: 100),
-            displays: docked.displays.map(\.info),
-            windows: [
-                window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
-            ]
-        )
-        _ = library.merge(initial, spaceIndex: nil, for: docked)
-
-        let second = Layout(
-            savedAt: Date(timeIntervalSince1970: 200),
             displays: docked.displays.map(\.info),
             windows: [
                 window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.dell.info.uuid),
             ]
         )
-        _ = library.merge(second, spaceIndex: nil, for: docked)
+        _ = library.merge(space1, spaceIndex: 1, for: docked)
 
-        #expect(library.activeLayout(for: docked)?.windows.count == 2)
+        let fallbackSave = Layout(
+            savedAt: Date(timeIntervalSince1970: 200),
+            displays: docked.displays.map(\.info),
+            windows: [
+                window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.builtIn.info.uuid),
+            ]
+        )
+        _ = library.merge(fallbackSave, spaceIndex: nil, for: docked)
+
+        let windows = library.activeLayout(for: docked)?.windows ?? []
+        #expect(windows.count == 2)
+        #expect(windows.contains { $0.spaceIndex == 1 && $0.displayUUID == DisplaysTests.dell.info.uuid })
+        #expect(windows.contains { $0.spaceIndex == nil && $0.displayUUID == DisplaysTests.builtIn.info.uuid })
+
+        // Saving an empty capture on the only space removes the slot rather than storing windows: [].
+        _ = library.merge(
+            Layout(savedAt: Date(timeIntervalSince1970: 300), displays: docked.displays.map(\.info), windows: []),
+            spaceIndex: 1,
+            for: docked
+        )
+        #expect(library.activeLayout(for: docked)?.windows.count == 1)
     }
 
     @Test func mergeRemapsPreservedWindowDisplayUUIDWhenExternalUUIDChanges() {
@@ -196,8 +207,17 @@ struct LayoutMergeTests {
         #expect(library.laptop == nil)
     }
 
-    @Test func savedAppGroupsOrderBySpaceAndExternalBeforePrimary() {
+    @Test func savedAppGroupsOrderBySpaceLegacyLastAndExternalBeforePrimary() {
         var library = LayoutLibrary()
+        let legacy = Layout(
+            savedAt: Date(timeIntervalSince1970: 50),
+            displays: docked.displays.map(\.info),
+            windows: [
+                window("com.apple.Preview", "Preview", index: 0, display: "MISSING-DISPLAY-UUID"),
+            ]
+        )
+        _ = library.store(legacy, for: docked)
+
         let space2 = Layout(
             savedAt: Date(timeIntervalSince1970: 100),
             displays: docked.displays.map(\.info),
@@ -222,19 +242,24 @@ struct LayoutMergeTests {
         _ = library.merge(space1, spaceIndex: 1, for: docked)
 
         let groups = library.savedAppGroups(for: docked)
-        #expect(groups.map(\.spaceIndex) == [1, 2])
+        #expect(groups.map(\.spaceIndex) == [1, 2, nil])
 
         // Space 1 sorted: 副屏 (One Markdown) -> 主屏+副屏 (Chrome) -> 主屏 (Notion)
         #expect(groups[0].apps == [
-            SavedAppSummary(bundleID: "com.coderforart.One-Markdown", appName: "One Markdown", windowCount: 2, displaySummary: "副屏", spaceIndex: 1, sortPriority: 0),
-            SavedAppSummary(bundleID: "com.google.Chrome", appName: "Google Chrome", windowCount: 2, displaySummary: "主屏+副屏", spaceIndex: 1, sortPriority: 1),
-            SavedAppSummary(bundleID: "notion.id", appName: "Notion", windowCount: 1, displaySummary: "主屏", spaceIndex: 1, sortPriority: 2),
+            SavedAppSummary(bundleID: "com.coderforart.One-Markdown", appName: "One Markdown", windowCount: 2, displaySummary: "副屏", spaceIndex: 1),
+            SavedAppSummary(bundleID: "com.google.Chrome", appName: "Google Chrome", windowCount: 2, displaySummary: "主屏+副屏", spaceIndex: 1),
+            SavedAppSummary(bundleID: "notion.id", appName: "Notion", windowCount: 1, displaySummary: "主屏", spaceIndex: 1),
         ])
 
         // Space 2 sorted: 副屏 (Docker) -> 主屏 (Code)
         #expect(groups[1].apps == [
-            SavedAppSummary(bundleID: "com.electron.dockerdesktop", appName: "Docker Desktop", windowCount: 1, displaySummary: "副屏", spaceIndex: 2, sortPriority: 0),
-            SavedAppSummary(bundleID: "com.microsoft.VSCode", appName: "Code", windowCount: 1, displaySummary: "主屏", spaceIndex: 2, sortPriority: 2),
+            SavedAppSummary(bundleID: "com.electron.dockerdesktop", appName: "Docker Desktop", windowCount: 1, displaySummary: "副屏", spaceIndex: 2),
+            SavedAppSummary(bundleID: "com.microsoft.VSCode", appName: "Code", windowCount: 1, displaySummary: "主屏", spaceIndex: 2),
+        ])
+
+        // Legacy nil group appears last with unknown display fallback.
+        #expect(groups[2].apps == [
+            SavedAppSummary(bundleID: "com.apple.Preview", appName: "Preview", windowCount: 1, displaySummary: "未知屏幕", spaceIndex: nil),
         ])
     }
 

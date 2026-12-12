@@ -127,32 +127,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 preloadedConfiguration: configuration,
                 preloadedLibrary: library
             )
-            return DisplayChangeWatcher.RestoreOutcome(
-                spaceIndex: resolvedSpace,
-                handledBundleIDs: report?.handledBundleIDs ?? [],
-                remainingCandidateSpaces: report?.savedSpaceIndices ?? [],
-                remainingLegacyBundleIDs: report?.activeLegacyBundleIDs ?? []
-            )
+            return makeRestoreOutcome(spaceIndex: resolvedSpace, report: report)
         case .restoreOnSpaceSwitch(let spaceIndex, let excluding):
-            let resolvedSpace = spaceIndex ?? SpaceDetector.currentDesktopSpaceIndex(
-                preferredDisplayUUID: configuration.builtIn?.info.uuid
-            )
             let report = restore(
                 target: .displayChange,
-                spaceIndex: resolvedSpace,
+                spaceIndex: spaceIndex,
                 excludingBundleIDs: excluding,
                 isIncrementalSpaceRestore: true,
                 quietWhenNothingMatched: true,
                 preloadedConfiguration: configuration,
                 preloadedLibrary: library
             )
-            return DisplayChangeWatcher.RestoreOutcome(
-                spaceIndex: resolvedSpace,
-                handledBundleIDs: report?.handledBundleIDs ?? [],
-                remainingCandidateSpaces: report?.savedSpaceIndices ?? [],
-                remainingLegacyBundleIDs: report?.activeLegacyBundleIDs ?? []
-            )
+            return makeRestoreOutcome(spaceIndex: spaceIndex, report: report)
         }
+    }
+
+    private func makeRestoreOutcome(
+        spaceIndex: Int?,
+        report: RestoreReport?
+    ) -> DisplayChangeWatcher.RestoreOutcome {
+        DisplayChangeWatcher.RestoreOutcome(
+            spaceIndex: spaceIndex,
+            handledBundleIDs: report?.handledBundleIDs ?? [],
+            remainingCandidateSpaces: report?.savedSpaceIndices ?? [],
+            remainingLegacyBundleIDs: report?.activeLegacyBundleIDs ?? []
+        )
     }
 
     /// The saved library, a fresh one when none exists, or nil when
@@ -244,6 +243,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 symbol: "arrow.triangle.2.circlepath",
                 description: "已恢复布局"
             )
+        } else if !report.applied {
+            showIcon(
+                symbol: "exclamationmark.triangle",
+                description: "未恢复布局"
+            )
         }
         statusItem.button?.toolTip = "DeskPin — \(tooltip)"
         scheduleBaseIconReset(preserveTooltip: isPartial)
@@ -261,9 +265,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 symbol: "checkmark.rectangle",
                 description: "布局已保存"
             )
-            let spaceLabel = result.spaceIndex.map { "桌面 \($0)（" } ?? "（"
+            let spaceLabel = result.spaceIndex.map { "桌面 \($0)" } ?? "当前桌面"
             statusItem.button?.toolTip =
-                "DeskPin — 已保存\(spaceLabel)捕获 \(result.capturedWindowCount) 个窗口，" +
+                "DeskPin — 已保存\(spaceLabel)（捕获 \(result.capturedWindowCount) 个窗口，" +
                 "共保留 \(result.totalWindowCount) 个窗口 · \(result.slot.feedbackDescription)）"
         } catch {
             showFailure(
@@ -278,31 +282,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func removeSavedApp(_ sender: NSMenuItem) {
         guard let target = sender.representedObject as? SavedAppRemovalTarget else { return }
         let configuration = DisplayConfiguration.current()
-        updateLibrary(failureDescription: "移除应用") { library in
+        if updateLibrary(failureDescription: "移除应用", configuration: configuration, { library in
             _ = library.removeApp(
                 bundleID: target.bundleID,
                 spaceIndex: target.spaceIndex,
                 for: configuration
             )
+        }) {
+            statusItem.button?.toolTip = "DeskPin — 已移除应用记录"
+            scheduleBaseIconReset(preserveTooltip: true)
         }
     }
 
-    @objc private func clearCurrentSpaceLayout() {
+    @objc private func clearCurrentSpaceLayout(_ sender: NSMenuItem) {
+        guard let space = (sender.representedObject as? NSNumber)?.intValue else { return }
         let configuration = DisplayConfiguration.current()
-        guard let space = SpaceDetector.currentDesktopSpaceIndex(
-            preferredDisplayUUID: configuration.builtIn?.info.uuid
-        ) else {
-            return
-        }
-        updateLibrary(failureDescription: "清空当前桌面布局") { library in
+        if updateLibrary(failureDescription: "清空当前桌面布局", configuration: configuration, { library in
             _ = library.clearSpace(space, for: configuration)
+        }) {
+            statusItem.button?.toolTip = "DeskPin — 已清空桌面 \(space) 布局"
+            scheduleBaseIconReset(preserveTooltip: true)
         }
     }
 
     @objc private func clearCurrentLayout() {
         let configuration = DisplayConfiguration.current()
-        updateLibrary(failureDescription: "清空全部布局") { library in
+        if updateLibrary(failureDescription: "清空全部布局", configuration: configuration, { library in
             _ = library.clearLayout(for: configuration)
+        }) {
+            statusItem.button?.toolTip = "DeskPin — 已清空全部布局"
+            scheduleBaseIconReset(preserveTooltip: true)
         }
     }
 
@@ -328,11 +337,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Load, mutate, save. A load error aborts without saving, so an
     /// unreadable `layouts.json` is never overwritten.
+    @discardableResult
     private func updateLibrary(
         failureDescription: String,
+        configuration: DisplayConfiguration = .current(),
         _ mutate: (inout LayoutLibrary) -> Void
-    ) {
-        let builtIn = DisplayConfiguration.current().builtIn?.info
+    ) -> Bool {
+        let builtIn = configuration.builtIn?.info
         var library: LayoutLibrary
         do {
             library = try store.load(builtIn: builtIn) ?? LayoutLibrary()
@@ -341,16 +352,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 description: "无法读取布局文件",
                 tooltip: "\(failureDescription)失败：\(error.localizedDescription)"
             )
-            return
+            return false
         }
         mutate(&library)
         do {
             try store.save(library)
+            return true
         } catch {
             showFailure(
                 description: "无法保存布局文件",
                 tooltip: "\(failureDescription)失败：\(error.localizedDescription)"
             )
+            return false
         }
     }
 
@@ -552,10 +565,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             submenu.addItem(.separator())
             if let currentSpace = state.currentSpaceIndex,
                groups.contains(where: { $0.spaceIndex == currentSpace }) {
-                submenu.addItem(actionItem(
+                let clearSpaceItem = actionItem(
                     "清空当前桌面布局（桌面 \(currentSpace)）",
-                    #selector(clearCurrentSpaceLayout)
-                ))
+                    #selector(clearCurrentSpaceLayout(_:))
+                )
+                clearSpaceItem.representedObject = NSNumber(value: currentSpace)
+                submenu.addItem(clearSpaceItem)
             }
             submenu.addItem(actionItem("清空全部布局", #selector(clearCurrentLayout)))
         }

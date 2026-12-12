@@ -31,7 +31,8 @@ enum SpaceDetector {
     static func currentDesktopSpaceIndex(preferredDisplayUUID: String? = nil) -> Int? {
         guard let api = SkyLightAPI.shared else { return nil }
         let cid = api.mainConnection()
-        guard let managed = api.copyManagedDisplaySpaces(cid)?.takeRetainedValue() as? [[String: Any]] else {
+        guard cid != 0,
+              let managed = api.copyManagedDisplaySpaces(cid)?.takeRetainedValue() as? [[String: Any]] else {
             return nil
         }
         return parseDesktopIndex(from: managed, preferredDisplayUUID: preferredDisplayUUID)
@@ -46,7 +47,10 @@ enum SpaceDetector {
         let targetDisplay: [String: Any]? =
             managedDisplays.first { ($0["Display Identifier"] as? String) == "Main" }
             ?? preferredDisplayUUID.flatMap { uuid in
-                managedDisplays.first { ($0["Display Identifier"] as? String) == uuid }
+                managedDisplays.first {
+                    ($0["Display Identifier"] as? String)?
+                        .caseInsensitiveCompare(uuid) == .orderedSame
+                }
             }
             ?? managedDisplays.first
 
@@ -58,7 +62,7 @@ enum SpaceDetector {
         }
 
         // Standard desktop Spaces have type == 0; fullscreen Spaces have non-zero types.
-        let desktopSpaces = spaces.filter { ($0["type"] as? Int ?? 0) == 0 }
+        let desktopSpaces = spaces.filter { ($0["type"] as? Int) == 0 }
         guard let index = desktopSpaces.firstIndex(where: {
             ($0["ManagedSpaceID"] as? Int) == currentID
         }) else {

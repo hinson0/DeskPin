@@ -38,7 +38,6 @@ struct SavedAppSummary: Equatable, Sendable {
     var windowCount: Int
     var displaySummary: String
     var spaceIndex: Int? = nil
-    var sortPriority: Int = 0
 }
 
 struct SavedSpaceGroup: Equatable, Sendable {
@@ -99,7 +98,8 @@ extension LayoutLibrary {
     /// - When `spaceIndex` is known: replaces only `spaceIndex`'s snapshot (removing
     ///   apps closed on that Space and migrating captured apps out of legacy `nil`
     ///   records) while leaving every other Space untouched.
-    /// - When `spaceIndex` is nil (fallback): merges incrementally by `bundleID`.
+    /// - When `spaceIndex` is nil (fallback): merges only among `spaceIndex == nil`
+    ///   records by `bundleID`, preserving existing per-Space snapshots intact.
     @discardableResult
     mutating func merge(
         _ layout: Layout,
@@ -120,6 +120,11 @@ extension LayoutLibrary {
         )
 
         guard let existing = activeLayout(for: configuration) else {
+            if stampedLayout.windows.isEmpty {
+                return configuration.isLaptopOnly
+                    ? .laptop
+                    : .multiDisplay(externalCount: configuration.externalCount)
+            }
             return store(stampedLayout, for: configuration)
         }
 
@@ -133,7 +138,7 @@ extension LayoutLibrary {
                 } else if capturedBundleIDs.contains(record.bundleID) {
                     return nil
                 }
-            } else if capturedBundleIDs.contains(record.bundleID) {
+            } else if record.spaceIndex == nil && capturedBundleIDs.contains(record.bundleID) {
                 return nil
             }
 
@@ -142,6 +147,21 @@ extension LayoutLibrary {
                 copy.displayUUID = liveDisplay.info.uuid
             }
             return copy
+        }
+
+        let combinedWindows = preservedWindows + stampedWindows
+        if let oldKey = activeMultiDisplayKey(for: configuration),
+           oldKey != configuration.fingerprint {
+            multiDisplay.removeValue(forKey: oldKey)
+        }
+
+        if combinedWindows.isEmpty {
+            if configuration.isLaptopOnly {
+                laptop = nil
+                return .laptop
+            }
+            multiDisplay.removeValue(forKey: configuration.fingerprint)
+            return .multiDisplay(externalCount: configuration.externalCount)
         }
 
         var mergedDisplays = stampedLayout.displays
@@ -156,29 +176,22 @@ extension LayoutLibrary {
         let merged = Layout(
             savedAt: stampedLayout.savedAt,
             displays: mergedDisplays,
-            windows: preservedWindows + stampedWindows
+            windows: combinedWindows
         )
-
-        if let oldKey = activeMultiDisplayKey(for: configuration),
-           oldKey != configuration.fingerprint {
-            multiDisplay.removeValue(forKey: oldKey)
-        }
         return store(merged, for: configuration)
     }
 
-    /// Removes saved window records for `bundleID` (scoped to `spaceIndex` unless
-    /// `matchAnySpace` is true) from the active slot. Cleans up the slot if empty.
+    /// Removes saved window records for `(bundleID, spaceIndex)` from the active slot.
+    /// Cleans up the slot if empty.
     @discardableResult
     mutating func removeApp(
         bundleID: String,
         spaceIndex: Int? = nil,
-        matchAnySpace: Bool = false,
         for configuration: DisplayConfiguration
     ) -> Bool {
         mutateActiveLayout(for: configuration) { layout in
-            let matches: (WindowRecord) -> Bool = { record in
-                guard record.bundleID == bundleID else { return false }
-                return matchAnySpace || record.spaceIndex == spaceIndex
+            let matches: (WindowRecord) -> Bool = {
+                $0.bundleID == bundleID && $0.spaceIndex == spaceIndex
             }
             guard layout.windows.contains(where: matches) else {
                 return false
@@ -213,7 +226,10 @@ extension LayoutLibrary {
     /// and sorts within each group with external display (`副屏`) before primary (`主屏`).
     func savedAppGroups(for configuration: DisplayConfiguration) -> [SavedSpaceGroup] {
         guard let layout = activeLayout(for: configuration) else { return [] }
-        let displaysByUUID = Dictionary(uniqueKeysWithValues: layout.displays.map { ($0.uuid, $0) })
+        let displaysByUUID = Dictionary(
+            layout.displays.map { ($0.uuid, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         var spaceKeys: [Int?] = []
         var recordsBySpace: [Int?: [WindowRecord]] = [:]
@@ -244,7 +260,7 @@ extension LayoutLibrary {
                 grouped[record.bundleID, default: []].append(record)
             }
 
-            let summaries: [SavedAppSummary] = orderedBundleIDs.compactMap { bundleID in
+            let ranked: [(summary: SavedAppSummary, priority: Int)] = orderedBundleIDs.compactMap { bundleID in
                 guard let appRecords = grouped[bundleID], let first = appRecords.first else {
                     return nil
                 }
@@ -275,22 +291,22 @@ extension LayoutLibrary {
                     displaySummary = "未知屏幕"
                     priority = 3
                 }
-                return SavedAppSummary(
+                let summary = SavedAppSummary(
                     bundleID: bundleID,
                     appName: first.appName,
                     windowCount: appRecords.count,
                     displaySummary: displaySummary,
-                    spaceIndex: spaceIndex,
-                    sortPriority: priority
+                    spaceIndex: spaceIndex
                 )
+                return (summary, priority)
             }
 
-            let sortedSummaries = summaries.enumerated().sorted { lhs, rhs in
-                if lhs.element.sortPriority != rhs.element.sortPriority {
-                    return lhs.element.sortPriority < rhs.element.sortPriority
+            let sortedSummaries = ranked.enumerated().sorted { lhs, rhs in
+                if lhs.element.priority != rhs.element.priority {
+                    return lhs.element.priority < rhs.element.priority
                 }
                 return lhs.offset < rhs.offset
-            }.map(\.element)
+            }.map(\.element.summary)
 
             return SavedSpaceGroup(spaceIndex: spaceIndex, apps: sortedSummaries)
         }

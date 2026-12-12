@@ -89,11 +89,24 @@ struct AutoRestoreCoordinatorTests {
             coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, currentSpaceIndex: 1) == .none
         )
 
-        // Switching to Space 2 restores Space 2's full snapshot (including Chrome!).
+        // Switching to Space 2 restores Space 2's full snapshot (plus excluding only handled legacy apps).
         #expect(
             coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, currentSpaceIndex: 2)
-                == .restoreOnSpaceSwitch(spaceIndex: 2, excludingBundleIDs: [])
+                == .restoreOnSpaceSwitch(spaceIndex: 2, excludingBundleIDs: ["com.google.Chrome", "one.md"])
         )
+
+        // Swiping through a fullscreen Space (currentSpaceIndex == nil) mid-cycle
+        // must not trigger legacy fallback or end the cycle prematurely.
+        #expect(
+            coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, currentSpaceIndex: nil) == .none
+        )
+        coordinator.recordRestoreOutcome(
+            spaceIndex: nil,
+            handledBundleIDs: [],
+            remainingCandidateSpaces: [1, 2],
+            remainingLegacyBundleIDs: []
+        )
+        #expect(coordinator.cycleActive == true)
 
         coordinator.recordRestoreOutcome(
             spaceIndex: 2,
@@ -107,6 +120,28 @@ struct AutoRestoreCoordinatorTests {
         #expect(
             coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, currentSpaceIndex: 2) == .none
         )
+    }
+
+    @Test func displayChangeWithAutoRestoreDisabledClearsStaleCycle() {
+        var coordinator = AutoRestoreCoordinator()
+        coordinator.setBaseline("A", isScreenLocked: false)
+        _ = coordinator.displayConfigurationSettled(
+            current: "A+B",
+            autoRestoreEnabled: true,
+            screenLocked: false,
+            currentSpaceIndex: 1
+        )
+        #expect(coordinator.cycleActive == true)
+
+        #expect(
+            coordinator.displayConfigurationSettled(
+                current: "A",
+                autoRestoreEnabled: false,
+                screenLocked: false,
+                currentSpaceIndex: 1
+            ) == .none
+        )
+        #expect(coordinator.cycleActive == false)
     }
 
     @Test func degradedNilSpaceIndexFallsBackToBundleIDDeduplication() {

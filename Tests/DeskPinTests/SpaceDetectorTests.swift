@@ -57,5 +57,19 @@ struct SpaceDetectorTests {
         ]
         #expect(SpaceDetector.parseDesktopIndex(from: fullscreen, preferredDisplayUUID: nil) == nil)
         #expect(SpaceDetector.parseDesktopIndex(from: [], preferredDisplayUUID: nil) == nil)
+        #expect(SpaceDetector.parseDesktopIndex(from: [["Display Identifier": "Main"]], preferredDisplayUUID: nil) == nil)
+
+        // Fallback to first display in clamshell (preferredDisplayUUID == nil, no "Main").
+        let clamshell: [[String: Any]] = [
+            [
+                "Display Identifier": "EXTERNAL-1",
+                "Current Space": ["ManagedSpaceID": 42, "type": 0],
+                "Spaces": [
+                    ["ManagedSpaceID": 41, "type": 0],
+                    ["ManagedSpaceID": 42, "type": 0],
+                ],
+            ],
+        ]
+        #expect(SpaceDetector.parseDesktopIndex(from: clamshell, preferredDisplayUUID: nil) == 2)
     }
 }

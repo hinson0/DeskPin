@@ -13,7 +13,7 @@
 
 ## 快捷键
 
-- `⌃⌥⌘S`：合并保存当前显示器组合的可见窗口
+- `⌃⌥⌘S`：保存当前桌面可见窗口布局
 - `⌃⌥⌘R`：立即恢复布局（按「快捷键目标」设置）
 
 ## 本地构建与安装
@@ -36,10 +36,10 @@
 ## 命令行用法
 
 ```bash
-DeskPin --list             # 列出当前显示器与可见标准窗口坐标
-DeskPin --save             # 合并保存当前显示器组合布局
+DeskPin --list             # 列出当前桌面、显示器与可见标准窗口坐标
+DeskPin --save             # 保存当前桌面的显示器组合布局
 DeskPin --restore          # 按快捷键目标恢复
-DeskPin --restore laptop   # 恢复笔记本布局
+DeskPin --restore laptop   # 恢复主屏单屏布局
 DeskPin --restore multi    # 恢复多屏布局
 ```
 

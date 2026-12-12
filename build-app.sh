@@ -101,4 +101,4 @@ else
   echo "  Release:  ./build-app.sh release"
 fi
 echo "  恢复布局:  ⌃⌥⌘R"
-echo "  合并保存:  ⌃⌥⌘S"
+echo "  保存桌面:  ⌃⌥⌘S"
