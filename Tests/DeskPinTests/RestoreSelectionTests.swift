@@ -334,13 +334,22 @@ struct RestoreSelectionTests {
         #expect(forSpace2.map(\.displayUUID) == ["B"])
         #expect(forSpace2.map(\.bundleID) == ["chrome"])
 
-        // Degraded nil spaceIndex selects all windows excluding already-handled apps.
-        let degraded = RestoreEngine.windowsForSpace(
+        // Fullscreen ignores per-space snapshots so numbered Spaces never mix.
+        let fullscreen = RestoreEngine.windowsForSpace(from: windows, spaceLocation: .fullscreen)
+        #expect(fullscreen.map(\.bundleID) == ["legacyOnly"])
+
+        // Unavailable deduplicates to one canonical snapshot per bundleID.
+        let degradedAll = RestoreEngine.windowsForSpace(from: windows, spaceLocation: .unavailable)
+        #expect(degradedAll.map(\.displayUUID) == ["D", "D"])
+        #expect(degradedAll.map(\.bundleID) == ["chrome", "legacyOnly"])
+
+        // Unavailable respects excludingBundleIDs as fallback deduplication.
+        let degradedExcluded = RestoreEngine.windowsForSpace(
             from: windows,
-            spaceIndex: nil,
+            spaceLocation: .unavailable,
             excludingBundleIDs: ["chrome"]
         )
-        #expect(degraded.map(\.bundleID) == ["legacyOnly"])
+        #expect(degradedExcluded.map(\.bundleID) == ["legacyOnly"])
     }
 
     @Test func remainingWindowsExcludesHandledApps() {

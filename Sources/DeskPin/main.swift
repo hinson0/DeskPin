@@ -58,7 +58,7 @@ if let command = arguments.first {
                 "多屏布局（\(count) 台外接显示器）"
             }
             let spaceTag = result.spaceIndex.map { "桌面 \($0) " } ?? ""
-            print("已保存\(spaceTag)\(result.capturedWindowCount) 个窗口（共保留 \(result.totalWindowCount) 个窗口）-> \(destination)")
+            print("已保存 \(spaceTag)\(result.capturedWindowCount) 个窗口（共保留 \(result.totalWindowCount) 个窗口）-> \(destination)")
             print(store.fileURL.path)
             exit(0)
         } catch {
@@ -85,12 +85,12 @@ if let command = arguments.first {
             exit(1)
         }
         let configuration = DisplayConfiguration.current()
-        let spaceIndex = SpaceDetector.currentDesktopSpaceIndex(
+        let spaceLocation = SpaceDetector.currentSpaceLocation(
             preferredDisplayUUID: configuration.builtIn?.info.uuid
         )
         let report = RestoreEngine.restore(
             target: target,
-            spaceIndex: spaceIndex,
+            spaceLocation: spaceLocation,
             preloadedConfiguration: configuration
         )
         print(report)

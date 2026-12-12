@@ -312,11 +312,6 @@ extension LayoutLibrary {
         }
     }
 
-    /// Flattened view of `savedAppGroups(for:)`.
-    func savedApps(for configuration: DisplayConfiguration) -> [SavedAppSummary] {
-        savedAppGroups(for: configuration).flatMap(\.apps)
-    }
-
     private func activeMultiDisplayKey(for configuration: DisplayConfiguration) -> String? {
         guard !configuration.isLaptopOnly else { return nil }
         return DisplayConfiguration.matchingKey(for: configuration, in: multiDisplay)

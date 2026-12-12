@@ -44,7 +44,7 @@ struct SpaceDetectorTests {
         )
     }
 
-    @Test func returnsNilOnFullscreenOrMalformedPayload() {
+    @Test func distinguishesDesktopFullscreenAndUnavailableSpaces() {
         let fullscreen: [[String: Any]] = [
             [
                 "Display Identifier": "Main",
@@ -56,8 +56,9 @@ struct SpaceDetectorTests {
             ],
         ]
         #expect(SpaceDetector.parseDesktopIndex(from: fullscreen, preferredDisplayUUID: nil) == nil)
-        #expect(SpaceDetector.parseDesktopIndex(from: [], preferredDisplayUUID: nil) == nil)
-        #expect(SpaceDetector.parseDesktopIndex(from: [["Display Identifier": "Main"]], preferredDisplayUUID: nil) == nil)
+        #expect(SpaceDetector.parseSpaceLocation(from: fullscreen, preferredDisplayUUID: nil) == .fullscreen)
+        #expect(SpaceDetector.parseSpaceLocation(from: [], preferredDisplayUUID: nil) == .unavailable)
+        #expect(SpaceDetector.parseSpaceLocation(from: [["Display Identifier": "Main"]], preferredDisplayUUID: nil) == .unavailable)
 
         // Fallback to first display in clamshell (preferredDisplayUUID == nil, no "Main").
         let clamshell: [[String: Any]] = [
@@ -70,6 +71,6 @@ struct SpaceDetectorTests {
                 ],
             ],
         ]
-        #expect(SpaceDetector.parseDesktopIndex(from: clamshell, preferredDisplayUUID: nil) == 2)
+        #expect(SpaceDetector.parseSpaceLocation(from: clamshell, preferredDisplayUUID: nil) == .desktop(2))
     }
 }

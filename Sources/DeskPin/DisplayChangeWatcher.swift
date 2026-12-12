@@ -6,13 +6,13 @@ import CoreGraphics
 @MainActor
 final class DisplayChangeWatcher: NSObject {
     struct RestoreOutcome: Equatable, Sendable {
-        var spaceIndex: Int?
+        var spaceLocation: SpaceDetector.SpaceLocation
         var handledBundleIDs: Set<String>
         var remainingCandidateSpaces: Set<Int>
         var remainingLegacyBundleIDs: Set<String>
 
         static let empty = RestoreOutcome(
-            spaceIndex: nil,
+            spaceLocation: .unavailable,
             handledBundleIDs: [],
             remainingCandidateSpaces: [],
             remainingLegacyBundleIDs: []
@@ -156,14 +156,12 @@ final class DisplayChangeWatcher: NSObject {
         displayTimer = nil
         let configuration = DisplayConfiguration.current()
         let locked = Self.currentSessionScreenLocked()
-        let spaceIndex = locked ? nil : SpaceDetector.currentDesktopSpaceIndex(
-            preferredDisplayUUID: configuration.builtIn?.info.uuid
-        )
+        let location = resolveCurrentSpaceLocation(for: configuration, locked: locked)
         let action = coordinator.displayConfigurationSettled(
             current: configuration.fingerprint,
             autoRestoreEnabled: isDisplayAutoRestoreEnabled(),
             screenLocked: locked,
-            currentSpaceIndex: spaceIndex
+            spaceLocation: location
         )
         execute(action)
     }
@@ -171,12 +169,14 @@ final class DisplayChangeWatcher: NSObject {
     private func settleUnlock() {
         unlockTimer = nil
         guard !Self.currentSessionScreenLocked() else { return }
-        let spaceIndex = SpaceDetector.currentDesktopSpaceIndex(
-            preferredDisplayUUID: DisplayConfiguration.current().builtIn?.info.uuid
-        )
+        if displayTimer != nil {
+            coordinator.screenDidUnlockWhileDisplaysSettling()
+            return
+        }
+        let location = resolveCurrentSpaceLocation(for: DisplayConfiguration.current(), locked: false)
         let action = coordinator.screenDidUnlock(
             autoRestoreEnabled: isDisplayAutoRestoreEnabled(),
-            currentSpaceIndex: spaceIndex
+            spaceLocation: location
         )
         execute(action)
     }
@@ -185,22 +185,30 @@ final class DisplayChangeWatcher: NSObject {
         spaceTimer = nil
         guard displayTimer == nil else { return }
         let locked = Self.currentSessionScreenLocked()
-        let spaceIndex = locked ? nil : SpaceDetector.currentDesktopSpaceIndex(
-            preferredDisplayUUID: DisplayConfiguration.current().builtIn?.info.uuid
-        )
+        let location = resolveCurrentSpaceLocation(for: DisplayConfiguration.current(), locked: locked)
         let action = coordinator.activeSpaceDidChange(
             spaceRestoreEnabled: isSpaceAutoRestoreEnabled(),
-            currentSpaceIndex: spaceIndex,
+            spaceLocation: location,
             screenLocked: locked
         )
         execute(action)
+    }
+
+    private func resolveCurrentSpaceLocation(
+        for configuration: DisplayConfiguration,
+        locked: Bool
+    ) -> SpaceDetector.SpaceLocation {
+        guard !locked else { return .unavailable }
+        return SpaceDetector.currentSpaceLocation(
+            preferredDisplayUUID: configuration.builtIn?.info.uuid
+        )
     }
 
     private func execute(_ action: AutoRestoreCoordinator.Action) {
         guard action != .none else { return }
         let outcome = onAction(action)
         coordinator.recordRestoreOutcome(
-            spaceIndex: outcome.spaceIndex,
+            spaceLocation: outcome.spaceLocation,
             handledBundleIDs: outcome.handledBundleIDs,
             remainingCandidateSpaces: outcome.remainingCandidateSpaces,
             remainingLegacyBundleIDs: outcome.remainingLegacyBundleIDs

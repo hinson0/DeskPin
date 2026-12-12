@@ -1,10 +1,24 @@
 import Darwin
 import Foundation
 
-/// Read-only detector for the active standard macOS desktop index (1-based: 桌面 1, 2, ...).
-/// Dynamically loads SkyLight symbols via `dlsym` without modifying SIP; returns `nil`
-/// safely if symbols are unavailable or when on a fullscreen Space.
+/// Read-only detector for the active macOS Space (desktop index 1, 2, ..., fullscreen, or unavailable).
+/// Dynamically loads SkyLight symbols via `dlsym` without modifying SIP; returns `.unavailable`
+/// safely if symbols cannot be resolved.
 enum SpaceDetector {
+    enum SpaceLocation: Equatable, Sendable {
+        /// Standard desktop Space (1-based: 桌面 1, 2, ...).
+        case desktop(Int)
+        /// macOS fullscreen or split-view Space (`type != 0`).
+        case fullscreen
+        /// SkyLight symbols or display metadata unavailable.
+        case unavailable
+
+        var desktopIndex: Int? {
+            if case .desktop(let index) = self { return index }
+            return nil
+        }
+    }
+
     private struct SkyLightAPI: @unchecked Sendable {
         typealias MainConnectionFn = @convention(c) () -> Int32
         typealias CopyManagedDisplaySpacesFn = @convention(c) (Int32) -> Unmanaged<CFArray>?
@@ -16,9 +30,12 @@ enum SpaceDetector {
             guard let handle = dlopen(
                 "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
                 RTLD_LAZY
-            ),
-                  let connSym = dlsym(handle, "SLSMainConnectionID"),
+            ) else {
+                return nil
+            }
+            guard let connSym = dlsym(handle, "SLSMainConnectionID"),
                   let spacesSym = dlsym(handle, "SLSCopyManagedDisplaySpaces") else {
+                dlclose(handle)
                 return nil
             }
             return SkyLightAPI(
@@ -29,20 +46,31 @@ enum SpaceDetector {
     }
 
     static func currentDesktopSpaceIndex(preferredDisplayUUID: String? = nil) -> Int? {
-        guard let api = SkyLightAPI.shared else { return nil }
+        currentSpaceLocation(preferredDisplayUUID: preferredDisplayUUID).desktopIndex
+    }
+
+    static func currentSpaceLocation(preferredDisplayUUID: String? = nil) -> SpaceLocation {
+        guard let api = SkyLightAPI.shared else { return .unavailable }
         let cid = api.mainConnection()
         guard cid != 0,
               let managed = api.copyManagedDisplaySpaces(cid)?.takeRetainedValue() as? [[String: Any]] else {
-            return nil
+            return .unavailable
         }
-        return parseDesktopIndex(from: managed, preferredDisplayUUID: preferredDisplayUUID)
+        return parseSpaceLocation(from: managed, preferredDisplayUUID: preferredDisplayUUID)
     }
 
     static func parseDesktopIndex(
         from managedDisplays: [[String: Any]],
         preferredDisplayUUID: String?
     ) -> Int? {
-        guard !managedDisplays.isEmpty else { return nil }
+        parseSpaceLocation(from: managedDisplays, preferredDisplayUUID: preferredDisplayUUID).desktopIndex
+    }
+
+    static func parseSpaceLocation(
+        from managedDisplays: [[String: Any]],
+        preferredDisplayUUID: String?
+    ) -> SpaceLocation {
+        guard !managedDisplays.isEmpty else { return .unavailable }
 
         let targetDisplay: [String: Any]? =
             managedDisplays.first { ($0["Display Identifier"] as? String) == "Main" }
@@ -58,16 +86,19 @@ enum SpaceDetector {
               let currentSpace = targetDisplay["Current Space"] as? [String: Any],
               let currentID = currentSpace["ManagedSpaceID"] as? Int,
               let spaces = targetDisplay["Spaces"] as? [[String: Any]] else {
-            return nil
+            return .unavailable
         }
 
         // Standard desktop Spaces have type == 0; fullscreen Spaces have non-zero types.
         let desktopSpaces = spaces.filter { ($0["type"] as? Int) == 0 }
-        guard let index = desktopSpaces.firstIndex(where: {
+        if let index = desktopSpaces.firstIndex(where: {
             ($0["ManagedSpaceID"] as? Int) == currentID
-        }) else {
-            return nil
+        }) {
+            return .desktop(index + 1)
         }
-        return index + 1
+        if spaces.contains(where: { ($0["ManagedSpaceID"] as? Int) == currentID }) {
+            return .fullscreen
+        }
+        return .unavailable
     }
 }

@@ -5,8 +5,8 @@ import Foundation
 struct AutoRestoreCoordinator: Equatable, Sendable {
     enum Action: Equatable, Sendable {
         case none
-        case restoreAllForCurrentSpace(spaceIndex: Int?)
-        case restoreOnSpaceSwitch(spaceIndex: Int?, excludingBundleIDs: Set<String>)
+        case restoreAllForCurrentSpace(spaceLocation: SpaceDetector.SpaceLocation)
+        case restoreOnSpaceSwitch(spaceLocation: SpaceDetector.SpaceLocation, excludingBundleIDs: Set<String>)
     }
 
     private(set) var previousFingerprint: String = ""
@@ -25,16 +25,22 @@ struct AutoRestoreCoordinator: Equatable, Sendable {
         isScreenLocked = true
     }
 
+    /// Clears lock state when display parameters are still settling so
+    /// `displayConfigurationSettled` flushes any pending unlock restore cleanly.
+    mutating func screenDidUnlockWhileDisplaysSettling() {
+        isScreenLocked = false
+    }
+
     mutating func screenDidUnlock(
         autoRestoreEnabled: Bool,
-        currentSpaceIndex: Int? = nil
+        spaceLocation: SpaceDetector.SpaceLocation = .unavailable
     ) -> Action {
         isScreenLocked = false
         guard pendingRestoreAfterUnlock else { return .none }
         pendingRestoreAfterUnlock = false
         guard autoRestoreEnabled else { return .none }
         startCycle()
-        return .restoreAllForCurrentSpace(spaceIndex: currentSpaceIndex)
+        return .restoreAllForCurrentSpace(spaceLocation: spaceLocation)
     }
 
     /// Evaluates a settled display configuration change.
@@ -44,14 +50,16 @@ struct AutoRestoreCoordinator: Equatable, Sendable {
         current: String,
         autoRestoreEnabled: Bool,
         screenLocked: Bool? = nil,
-        currentSpaceIndex: Int? = nil
+        spaceLocation: SpaceDetector.SpaceLocation = .unavailable
     ) -> Action {
         if let screenLocked {
             isScreenLocked = screenLocked
         }
         guard !current.isEmpty else { return .none }
 
-        guard !previousFingerprint.isEmpty && previousFingerprint != current else {
+        let displayChanged = !previousFingerprint.isEmpty && previousFingerprint != current
+        let hasPendingUnlock = pendingRestoreAfterUnlock && !isScreenLocked
+        guard displayChanged || hasPendingUnlock else {
             previousFingerprint = current
             return .none
         }
@@ -70,12 +78,12 @@ struct AutoRestoreCoordinator: Equatable, Sendable {
 
         pendingRestoreAfterUnlock = false
         startCycle()
-        return .restoreAllForCurrentSpace(spaceIndex: currentSpaceIndex)
+        return .restoreAllForCurrentSpace(spaceLocation: spaceLocation)
     }
 
     mutating func activeSpaceDidChange(
         spaceRestoreEnabled: Bool,
-        currentSpaceIndex: Int? = nil,
+        spaceLocation: SpaceDetector.SpaceLocation = .unavailable,
         screenLocked: Bool? = nil
     ) -> Action {
         if let screenLocked {
@@ -85,45 +93,58 @@ struct AutoRestoreCoordinator: Equatable, Sendable {
             return .none
         }
 
-        if let currentSpaceIndex {
+        switch spaceLocation {
+        case .desktop(let currentSpaceIndex):
             guard !restoredSpaceIndicesInCycle.contains(currentSpaceIndex) else {
                 return .none
             }
             return .restoreOnSpaceSwitch(
-                spaceIndex: currentSpaceIndex,
+                spaceLocation: .desktop(currentSpaceIndex),
+                excludingBundleIDs: restoredBundleIDsInCycle
+            )
+
+        case .fullscreen:
+            return .none
+
+        case .unavailable:
+            guard restoredSpaceIndicesInCycle.isEmpty else {
+                return .none
+            }
+            return .restoreOnSpaceSwitch(
+                spaceLocation: .unavailable,
                 excludingBundleIDs: restoredBundleIDsInCycle
             )
         }
-
-        // If we already know per-space tracking is active in this cycle (e.g.
-        // user just swiped onto a macOS Fullscreen Space where currentSpaceIndex
-        // is nil), wait until returning to a numbered desktop Space.
-        guard restoredSpaceIndicesInCycle.isEmpty else {
-            return .none
-        }
-
-        return .restoreOnSpaceSwitch(
-            spaceIndex: nil,
-            excludingBundleIDs: restoredBundleIDsInCycle
-        )
     }
 
     /// Records the result of a restore pass and ends the active cycle once all
     /// saved spaces (and any unmigrated legacy running apps) have been handled.
     mutating func recordRestoreOutcome(
-        spaceIndex: Int?,
+        spaceLocation: SpaceDetector.SpaceLocation,
         handledBundleIDs: Set<String>,
         remainingCandidateSpaces: Set<Int>,
         remainingLegacyBundleIDs: Set<String>
     ) {
         restoredBundleIDsInCycle.formUnion(handledBundleIDs)
-        if let spaceIndex {
-            restoredSpaceIndicesInCycle.insert(spaceIndex)
-        }
-        let spacesDone = remainingCandidateSpaces.isSubset(of: restoredSpaceIndicesInCycle)
         let legacyDone = remainingLegacyBundleIDs.isSubset(of: restoredBundleIDsInCycle)
-        if spacesDone && legacyDone {
-            cycleActive = false
+
+        switch spaceLocation {
+        case .desktop(let spaceIndex):
+            restoredSpaceIndicesInCycle.insert(spaceIndex)
+            let spacesDone = remainingCandidateSpaces.isSubset(of: restoredSpaceIndicesInCycle)
+            if spacesDone && legacyDone {
+                cycleActive = false
+            }
+
+        case .fullscreen:
+            if remainingCandidateSpaces.isEmpty && legacyDone {
+                cycleActive = false
+            }
+
+        case .unavailable:
+            if legacyDone {
+                cycleActive = false
+            }
         }
     }
 

@@ -269,6 +269,44 @@ struct LayoutMergeTests {
         #expect(decoded.autoRestoreOnSpaceChange == true)
     }
 
+    @Test func decodesLegacyV100LayoutsWithoutSpaceIndex() throws {
+        let v100JSON = """
+        {
+          "version": 2,
+          "shortcutTarget": "connectedDisplays",
+          "autoRestore": true,
+          "laptop": {
+            "savedAt": 0,
+            "displays": [
+              {
+                "uuid": "BUILT-IN",
+                "name": "Built-in Display",
+                "vendor": 1,
+                "model": 2,
+                "isBuiltIn": true,
+                "size": [1512, 982]
+              }
+            ],
+            "windows": [
+              {
+                "bundleID": "com.google.Chrome",
+                "appName": "Google Chrome",
+                "title": "Tab",
+                "indexInApp": 0,
+                "displayUUID": "BUILT-IN",
+                "frame": [[0, 25], [1200, 900]]
+              }
+            ]
+          },
+          "multiDisplay": {}
+        }
+        """
+        let decoded = try JSONDecoder().decode(LayoutLibrary.self, from: Data(v100JSON.utf8))
+        #expect(decoded.laptop?.windows.count == 1)
+        #expect(decoded.laptop?.windows.first?.spaceIndex == nil)
+        #expect(decoded.autoRestoreOnSpaceChange == true)
+    }
+
     @Test func importsUpstreamRealignLibraryOnFirstLoad() throws {
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("DeskPinMigration-\(UUID().uuidString)")
