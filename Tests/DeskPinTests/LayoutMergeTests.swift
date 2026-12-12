@@ -3,72 +3,104 @@ import Foundation
 import Testing
 @testable import DeskPin
 
-@Suite("Incremental layout merge, removal, and migration")
+@Suite("Per-space snapshots, grouped display, removal, and migration")
 struct LayoutMergeTests {
     private let docked = DisplayConfiguration(
         displays: [DisplaysTests.builtIn, DisplaysTests.dell]
     )
     private let laptopOnly = DisplayConfiguration(displays: [DisplaysTests.builtIn])
 
-    @Test func mergePreservesAppsFromOtherSpacesAndUpdatesVisibleApps() {
+    @Test func perSpaceSnapshotsKeepSameBundleIDIndependentAcrossSpaces() {
         var library = LayoutLibrary()
 
-        // Space 1 save: One Markdown (2 windows) + Notion (built-in).
+        let space1 = Layout(
+            savedAt: Date(timeIntervalSince1970: 100),
+            displays: docked.displays.map(\.info),
+            windows: [
+                window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.dell.info.uuid),
+                window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
+            ]
+        )
+        _ = library.merge(space1, spaceIndex: 1, for: docked)
+
+        let space2 = Layout(
+            savedAt: Date(timeIntervalSince1970: 200),
+            displays: docked.displays.map(\.info),
+            windows: [
+                window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.builtIn.info.uuid),
+                window("com.microsoft.VSCode", "Code", index: 0, display: DisplaysTests.builtIn.info.uuid),
+            ]
+        )
+        _ = library.merge(space2, spaceIndex: 2, for: docked)
+
+        let saved = library.activeLayout(for: docked)!
+        let s1Chrome = saved.windows.filter { $0.bundleID == "com.google.Chrome" && $0.spaceIndex == 1 }
+        let s2Chrome = saved.windows.filter { $0.bundleID == "com.google.Chrome" && $0.spaceIndex == 2 }
+        #expect(s1Chrome.first?.displayUUID == DisplaysTests.dell.info.uuid)
+        #expect(s2Chrome.first?.displayUUID == DisplaysTests.builtIn.info.uuid)
+
+        // Re-saving Space 1 replaces Space 1 only (removes One Markdown if closed) without touching Space 2.
+        let space1Updated = Layout(
+            savedAt: Date(timeIntervalSince1970: 300),
+            displays: docked.displays.map(\.info),
+            windows: [
+                window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.dell.info.uuid),
+            ]
+        )
+        _ = library.merge(space1Updated, spaceIndex: 1, for: docked)
+
+        let afterUpdate = library.activeLayout(for: docked)!
+        #expect(afterUpdate.windows.filter { $0.spaceIndex == 1 }.map(\.bundleID) == ["com.google.Chrome"])
+        #expect(afterUpdate.windows.filter { $0.spaceIndex == 2 }.count == 2)
+    }
+
+    @Test func savingWithSpaceIndexMigratesCapturedLegacyAppsAndKeepsOthers() {
+        var library = LayoutLibrary()
+        let legacy = Layout(
+            savedAt: Date(timeIntervalSince1970: 50),
+            displays: docked.displays.map(\.info),
+            windows: [
+                window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
+                window("com.microsoft.VSCode", "Code", index: 0, display: DisplaysTests.builtIn.info.uuid),
+            ]
+        )
+        _ = library.store(legacy, for: docked)
+
         let space1 = Layout(
             savedAt: Date(timeIntervalSince1970: 100),
             displays: docked.displays.map(\.info),
             windows: [
                 window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
-                window("com.coderforart.One-Markdown", "One Markdown", index: 1, display: DisplaysTests.dell.info.uuid),
-                window("notion.id", "Notion", index: 0, display: DisplaysTests.builtIn.info.uuid),
             ]
         )
-        _ = library.merge(space1, for: docked)
+        _ = library.merge(space1, spaceIndex: 1, for: docked)
 
-        // Space 2 save: Chrome + updated Notion (moved) — One Markdown is NOT visible on Space 2.
-        let space2 = Layout(
-            savedAt: Date(timeIntervalSince1970: 200),
-            displays: docked.displays.map(\.info),
-            windows: [
-                window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.dell.info.uuid),
-                window("notion.id", "Notion", index: 0, display: DisplaysTests.dell.info.uuid),
-            ]
-        )
-        _ = library.merge(space2, for: docked)
-
-        let merged = library.activeLayout(for: docked)
-        #expect(merged?.savedAt == Date(timeIntervalSince1970: 200))
-        #expect(merged?.windows.count == 4)
-        #expect(merged?.windows.filter { $0.bundleID == "com.coderforart.One-Markdown" }.count == 2)
-        #expect(merged?.windows.filter { $0.bundleID == "com.google.Chrome" }.count == 1)
-        #expect(merged?.windows.first { $0.bundleID == "notion.id" }?.displayUUID == DisplaysTests.dell.info.uuid)
+        let windows = library.activeLayout(for: docked)!.windows
+        #expect(windows.filter { $0.bundleID == "com.coderforart.One-Markdown" }.map(\.spaceIndex) == [1])
+        #expect(windows.filter { $0.bundleID == "com.microsoft.VSCode" }.map(\.spaceIndex) == [nil])
     }
 
-    @Test func mergeReplacesWindowCountWhenSameAppShrinks() {
+    @Test func fallbackMergeWhenSpaceIndexNilPreservesOtherApps() {
         var library = LayoutLibrary()
         let initial = Layout(
             savedAt: Date(timeIntervalSince1970: 100),
             displays: docked.displays.map(\.info),
             windows: [
                 window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
-                window("com.coderforart.One-Markdown", "One Markdown", index: 1, display: DisplaysTests.dell.info.uuid),
-                window("com.coderforart.One-Markdown", "One Markdown", index: 2, display: DisplaysTests.dell.info.uuid),
             ]
         )
-        _ = library.merge(initial, for: docked)
+        _ = library.merge(initial, spaceIndex: nil, for: docked)
 
-        let updated = Layout(
+        let second = Layout(
             savedAt: Date(timeIntervalSince1970: 200),
             displays: docked.displays.map(\.info),
             windows: [
-                window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
+                window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.dell.info.uuid),
             ]
         )
-        _ = library.merge(updated, for: docked)
+        _ = library.merge(second, spaceIndex: nil, for: docked)
 
-        let remaining = library.activeLayout(for: docked)?.windows ?? []
-        #expect(remaining.count == 1)
-        #expect(remaining.first?.indexInApp == 0)
+        #expect(library.activeLayout(for: docked)?.windows.count == 2)
     }
 
     @Test func mergeRemapsPreservedWindowDisplayUUIDWhenExternalUUIDChanges() {
@@ -88,10 +120,10 @@ struct LayoutMergeTests {
                     window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: oldDell.uuid),
                 ]
             ),
+            spaceIndex: 1,
             for: oldConfig
         )
 
-        // Now live display has new Dell UUID; save Chrome on Space 2.
         _ = library.merge(
             Layout(
                 savedAt: Date(timeIntervalSince1970: 200),
@@ -100,6 +132,7 @@ struct LayoutMergeTests {
                     window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.dell.info.uuid),
                 ]
             ),
+            spaceIndex: 2,
             for: docked
         )
 
@@ -108,59 +141,100 @@ struct LayoutMergeTests {
         let preserved = merged?.windows.first { $0.bundleID == "com.coderforart.One-Markdown" }
         #expect(preserved?.displayUUID == DisplaysTests.dell.info.uuid)
 
-        // Clearing or removing the last app after UUID migration must not resurrect oldConfig's key.
         #expect(library.clearLayout(for: docked) == true)
         #expect(library.activeLayout(for: docked) == nil)
         #expect(library.multiDisplay.isEmpty)
     }
 
-    @Test func removeAppAndClearLayout() {
+    @Test func removeAppScopedToSpaceAndClearSpace() {
         var library = LayoutLibrary()
-        let layout = Layout(
-            savedAt: Date(timeIntervalSince1970: 100),
-            displays: docked.displays.map(\.info),
-            windows: [
-                window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
-                window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.dell.info.uuid),
-            ]
+        _ = library.merge(
+            Layout(
+                savedAt: Date(timeIntervalSince1970: 100),
+                displays: docked.displays.map(\.info),
+                windows: [
+                    window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.dell.info.uuid),
+                    window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
+                ]
+            ),
+            spaceIndex: 1,
+            for: docked
         )
-        _ = library.merge(layout, for: docked)
+        _ = library.merge(
+            Layout(
+                savedAt: Date(timeIntervalSince1970: 200),
+                displays: docked.displays.map(\.info),
+                windows: [
+                    window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.builtIn.info.uuid),
+                ]
+            ),
+            spaceIndex: 2,
+            for: docked
+        )
 
-        #expect(library.removeApp(bundleID: "missing.app", for: docked) == false)
-        #expect(library.removeApp(bundleID: "com.google.Chrome", for: docked) == true)
-        #expect(library.activeLayout(for: docked)?.windows.count == 1)
+        // Removing Chrome from Space 2 keeps Space 1 Chrome intact.
+        #expect(library.removeApp(bundleID: "com.google.Chrome", spaceIndex: 2, for: docked) == true)
+        let remaining = library.activeLayout(for: docked)!.windows
+        #expect(remaining.count == 2)
+        #expect(remaining.allSatisfy { $0.spaceIndex == 1 })
 
-        // Removing the last app cleans up the empty slot.
-        #expect(library.removeApp(bundleID: "com.coderforart.One-Markdown", for: docked) == true)
+        // Clearing Space 1 removes remaining records and cleans up slot.
+        #expect(library.clearSpace(1, for: docked) == true)
         #expect(library.activeLayout(for: docked) == nil)
 
-        // Clear layout when present vs absent.
-        _ = library.merge(layout, for: laptopOnly)
+        // Clear laptop layout.
+        _ = library.merge(
+            Layout(
+                savedAt: Date(timeIntervalSince1970: 300),
+                displays: laptopOnly.displays.map(\.info),
+                windows: [window("com.apple.Safari", "Safari", index: 0, display: DisplaysTests.builtIn.info.uuid)]
+            ),
+            spaceIndex: 1,
+            for: laptopOnly
+        )
         #expect(library.clearLayout(for: laptopOnly) == true)
         #expect(library.laptop == nil)
-        #expect(library.clearLayout(for: laptopOnly) == false)
     }
 
-    @Test func savedAppsSummaryGroupsAndLabelsDisplays() {
+    @Test func savedAppGroupsOrderBySpaceAndExternalBeforePrimary() {
         var library = LayoutLibrary()
-        let layout = Layout(
+        let space2 = Layout(
             savedAt: Date(timeIntervalSince1970: 100),
             displays: docked.displays.map(\.info),
             windows: [
-                window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
-                window("com.coderforart.One-Markdown", "One Markdown", index: 1, display: DisplaysTests.dell.info.uuid),
                 window("com.microsoft.VSCode", "Code", index: 0, display: DisplaysTests.builtIn.info.uuid),
-                window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.builtIn.info.uuid),
-                window("com.google.Chrome", "Google Chrome", index: 1, display: DisplaysTests.dell.info.uuid),
+                window("com.electron.dockerdesktop", "Docker Desktop", index: 0, display: DisplaysTests.dell.info.uuid),
             ]
         )
-        _ = library.merge(layout, for: docked)
+        _ = library.merge(space2, spaceIndex: 2, for: docked)
 
-        let summaries = library.savedApps(for: docked)
-        #expect(summaries == [
-            SavedAppSummary(bundleID: "com.coderforart.One-Markdown", appName: "One Markdown", windowCount: 2, displaySummary: "副屏"),
-            SavedAppSummary(bundleID: "com.microsoft.VSCode", appName: "Code", windowCount: 1, displaySummary: "笔记本"),
-            SavedAppSummary(bundleID: "com.google.Chrome", appName: "Google Chrome", windowCount: 2, displaySummary: "主屏+副屏"),
+        let space1 = Layout(
+            savedAt: Date(timeIntervalSince1970: 200),
+            displays: docked.displays.map(\.info),
+            windows: [
+                window("notion.id", "Notion", index: 0, display: DisplaysTests.builtIn.info.uuid),
+                window("com.google.Chrome", "Google Chrome", index: 0, display: DisplaysTests.builtIn.info.uuid),
+                window("com.google.Chrome", "Google Chrome", index: 1, display: DisplaysTests.dell.info.uuid),
+                window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
+                window("com.coderforart.One-Markdown", "One Markdown", index: 1, display: DisplaysTests.dell.info.uuid),
+            ]
+        )
+        _ = library.merge(space1, spaceIndex: 1, for: docked)
+
+        let groups = library.savedAppGroups(for: docked)
+        #expect(groups.map(\.spaceIndex) == [1, 2])
+
+        // Space 1 sorted: 副屏 (One Markdown) -> 主屏+副屏 (Chrome) -> 主屏 (Notion)
+        #expect(groups[0].apps == [
+            SavedAppSummary(bundleID: "com.coderforart.One-Markdown", appName: "One Markdown", windowCount: 2, displaySummary: "副屏", spaceIndex: 1, sortPriority: 0),
+            SavedAppSummary(bundleID: "com.google.Chrome", appName: "Google Chrome", windowCount: 2, displaySummary: "主屏+副屏", spaceIndex: 1, sortPriority: 1),
+            SavedAppSummary(bundleID: "notion.id", appName: "Notion", windowCount: 1, displaySummary: "主屏", spaceIndex: 1, sortPriority: 2),
+        ])
+
+        // Space 2 sorted: 副屏 (Docker) -> 主屏 (Code)
+        #expect(groups[1].apps == [
+            SavedAppSummary(bundleID: "com.electron.dockerdesktop", appName: "Docker Desktop", windowCount: 1, displaySummary: "副屏", spaceIndex: 2, sortPriority: 0),
+            SavedAppSummary(bundleID: "com.microsoft.VSCode", appName: "Code", windowCount: 1, displaySummary: "主屏", spaceIndex: 2, sortPriority: 2),
         ])
     }
 

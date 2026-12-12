@@ -15,6 +15,7 @@ enum CaptureError: LocalizedError {
 struct CaptureSaveResult: Equatable, Sendable {
     var capturedWindowCount: Int
     var totalWindowCount: Int
+    var spaceIndex: Int?
     var slot: SaveSlot
 }
 
@@ -22,7 +23,10 @@ enum CaptureEngine {
     /// Anchors each window to the display it overlaps most and stores its
     /// frame relative to that display.
     @MainActor
-    static func capture(configuration: DisplayConfiguration) throws -> Layout {
+    static func capture(
+        configuration: DisplayConfiguration,
+        spaceIndex: Int? = nil
+    ) throws -> Layout {
         guard !configuration.displays.isEmpty else {
             throw CaptureError.noDisplays
         }
@@ -46,7 +50,8 @@ enum CaptureEngine {
                     frame: Coordinates.displayRelative(
                         fromAXGlobal: globalFrame,
                         displayAXOrigin: anchor.axFrame.origin
-                    )
+                    ),
+                    spaceIndex: spaceIndex
                 ))
             }
         }
@@ -58,22 +63,26 @@ enum CaptureEngine {
         )
     }
 
-    /// Incrementally merges the capture into `LayoutLibrary` by `bundleID`.
-    /// An unreadable library aborts the save rather than being overwritten.
+    /// Saves the active desktop Space's visible layout into `LayoutLibrary`.
     @MainActor
     @discardableResult
     static func captureAndSave(
-        store: LayoutStore = LayoutStore()
+        store: LayoutStore = LayoutStore(),
+        spaceIndex: Int? = nil
     ) throws -> CaptureSaveResult {
         let configuration = DisplayConfiguration.current()
-        let layout = try capture(configuration: configuration)
+        let resolvedSpace = spaceIndex ?? SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: configuration.builtIn?.info.uuid
+        )
+        let layout = try capture(configuration: configuration, spaceIndex: resolvedSpace)
         var library = try store.load(builtIn: configuration.builtIn?.info) ?? LayoutLibrary()
-        let slot = library.merge(layout, for: configuration)
+        let slot = library.merge(layout, spaceIndex: resolvedSpace, for: configuration)
         try store.save(library)
         let total = library.activeLayout(for: configuration)?.windows.count ?? layout.windows.count
         return CaptureSaveResult(
             capturedWindowCount: layout.windows.count,
             totalWindowCount: total,
+            spaceIndex: resolvedSpace,
             slot: slot
         )
     }
@@ -84,9 +93,15 @@ enum CaptureEngine {
         guard !configuration.displays.isEmpty else {
             throw CaptureError.noDisplays
         }
-        var lines = ["显示器列表："]
+        var lines: [String] = []
+        if let space = SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: configuration.builtIn?.info.uuid
+        ) {
+            lines.append("当前桌面：桌面 \(space)")
+        }
+        lines.append("显示器列表：")
         for (index, display) in configuration.displays.enumerated() {
-            let tag = display.info.isBuiltIn ? "（内建）" : "（外接）"
+            let tag = display.info.isBuiltIn ? "（主屏）" : "（副屏）"
             lines.append(
                 "  [\(index)] \(display.info.name)\(tag) " +
                 "\(format(display.info.size)) 起点 \(format(display.axFrame.origin)) " +

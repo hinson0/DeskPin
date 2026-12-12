@@ -197,7 +197,7 @@ struct RestoreSelectionTests {
         #expect(report.applied)
         #expect(report.summary == "已恢复 5 个，跳过 1 个，失败 0 个（多屏布局）")
         report.target = .laptop
-        #expect(report.summary == "已恢复 5 个，跳过 1 个，失败 0 个（笔记本布局）")
+        #expect(report.summary == "已恢复 5 个，跳过 1 个，失败 0 个（主屏布局）")
     }
 
     @Test func builtInFallbackWarnsOncePerDisplay() {

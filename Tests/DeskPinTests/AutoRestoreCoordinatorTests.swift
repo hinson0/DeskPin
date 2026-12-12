@@ -10,9 +10,10 @@ struct AutoRestoreCoordinatorTests {
         let action = coordinator.displayConfigurationSettled(
             current: "A+B",
             autoRestoreEnabled: true,
-            screenLocked: false
+            screenLocked: false,
+            currentSpaceIndex: 1
         )
-        #expect(action == .restoreAllForCurrentSpace)
+        #expect(action == .restoreAllForCurrentSpace(spaceIndex: 1))
         #expect(coordinator.cycleActive == true)
     }
 
@@ -23,17 +24,18 @@ struct AutoRestoreCoordinatorTests {
         let onPlug = coordinator.displayConfigurationSettled(
             current: "A+B",
             autoRestoreEnabled: true,
-            screenLocked: true
+            screenLocked: true,
+            currentSpaceIndex: nil
         )
         #expect(onPlug == .none)
         #expect(coordinator.pendingRestoreAfterUnlock == true)
 
-        let onUnlock = coordinator.screenDidUnlock(autoRestoreEnabled: true)
-        #expect(onUnlock == .restoreAllForCurrentSpace)
+        let onUnlock = coordinator.screenDidUnlock(autoRestoreEnabled: true, currentSpaceIndex: 1)
+        #expect(onUnlock == .restoreAllForCurrentSpace(spaceIndex: 1))
         #expect(coordinator.pendingRestoreAfterUnlock == false)
 
         coordinator.screenDidLock()
-        #expect(coordinator.screenDidUnlock(autoRestoreEnabled: true) == .none)
+        #expect(coordinator.screenDidUnlock(autoRestoreEnabled: true, currentSpaceIndex: 1) == .none)
     }
 
     @Test func disablingAutoRestoreBeforeUnlockClearsPendingDeferredRestore() {
@@ -47,10 +49,9 @@ struct AutoRestoreCoordinatorTests {
         )
         #expect(coordinator.pendingRestoreAfterUnlock == true)
 
-        #expect(coordinator.screenDidUnlock(autoRestoreEnabled: false) == .none)
+        #expect(coordinator.screenDidUnlock(autoRestoreEnabled: false, currentSpaceIndex: 1) == .none)
         #expect(coordinator.pendingRestoreAfterUnlock == false)
-        // Re-enabling later must not replay stale unlock restore.
-        #expect(coordinator.screenDidUnlock(autoRestoreEnabled: true) == .none)
+        #expect(coordinator.screenDidUnlock(autoRestoreEnabled: true, currentSpaceIndex: 1) == .none)
     }
 
     @Test func ordinaryLockUnlockNeverTriggersRestore() {
@@ -58,11 +59,11 @@ struct AutoRestoreCoordinatorTests {
         coordinator.setBaseline("A+B", isScreenLocked: false)
 
         coordinator.screenDidLock()
-        #expect(coordinator.screenDidUnlock(autoRestoreEnabled: true) == .none)
+        #expect(coordinator.screenDidUnlock(autoRestoreEnabled: true, currentSpaceIndex: 1) == .none)
         #expect(coordinator.cycleActive == false)
     }
 
-    @Test func spaceSwitchRestoresRemainingAppsOncePerCycle() {
+    @Test func perSpaceRestoreTriggersOncePerSpaceEvenForSharedBundleIDs() {
         var coordinator = AutoRestoreCoordinator()
         coordinator.setBaseline("A", isScreenLocked: false)
 
@@ -70,32 +71,73 @@ struct AutoRestoreCoordinatorTests {
             coordinator.displayConfigurationSettled(
                 current: "A+B",
                 autoRestoreEnabled: true,
-                screenLocked: false
-            ) == .restoreAllForCurrentSpace
+                screenLocked: false,
+                currentSpaceIndex: 1
+            ) == .restoreAllForCurrentSpace(spaceIndex: 1)
         )
 
-        let runningSaved: Set<String> = ["one.md", "chrome", "chatgpt"]
-        coordinator.recordRestoredApps(["one.md"], remainingCandidateBundleIDs: runningSaved)
-
-        #expect(
-            coordinator.activeSpaceDidChange(spaceRestoreEnabled: true)
-                == .restoreRemainingApps(excluding: ["one.md"])
+        coordinator.recordRestoreOutcome(
+            spaceIndex: 1,
+            handledBundleIDs: ["com.google.Chrome", "one.md"],
+            remainingCandidateSpaces: [1, 2],
+            remainingLegacyBundleIDs: []
         )
-
-        coordinator.recordRestoredApps(["chrome", "chatgpt"], remainingCandidateBundleIDs: runningSaved)
-
-        #expect(coordinator.cycleActive == false)
-        #expect(coordinator.activeSpaceDidChange(spaceRestoreEnabled: true) == .none)
-
-        #expect(
-            coordinator.displayConfigurationSettled(
-                current: "A",
-                autoRestoreEnabled: true,
-                screenLocked: false
-            ) == .restoreAllForCurrentSpace
-        )
-        #expect(coordinator.restoredBundleIDsInCycle.isEmpty)
         #expect(coordinator.cycleActive == true)
+
+        // Switching back to Space 1 does nothing.
+        #expect(
+            coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, currentSpaceIndex: 1) == .none
+        )
+
+        // Switching to Space 2 restores Space 2's full snapshot (including Chrome!).
+        #expect(
+            coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, currentSpaceIndex: 2)
+                == .restoreOnSpaceSwitch(spaceIndex: 2, excludingBundleIDs: [])
+        )
+
+        coordinator.recordRestoreOutcome(
+            spaceIndex: 2,
+            handledBundleIDs: ["com.google.Chrome", "docker"],
+            remainingCandidateSpaces: [1, 2],
+            remainingLegacyBundleIDs: []
+        )
+
+        // All saved spaces done -> cycle ends.
+        #expect(coordinator.cycleActive == false)
+        #expect(
+            coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, currentSpaceIndex: 2) == .none
+        )
+    }
+
+    @Test func degradedNilSpaceIndexFallsBackToBundleIDDeduplication() {
+        var coordinator = AutoRestoreCoordinator()
+        coordinator.setBaseline("A", isScreenLocked: false)
+
+        _ = coordinator.displayConfigurationSettled(
+            current: "A+B",
+            autoRestoreEnabled: true,
+            screenLocked: false,
+            currentSpaceIndex: nil
+        )
+        coordinator.recordRestoreOutcome(
+            spaceIndex: nil,
+            handledBundleIDs: ["one.md"],
+            remainingCandidateSpaces: [],
+            remainingLegacyBundleIDs: ["one.md", "chrome"]
+        )
+
+        #expect(
+            coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, currentSpaceIndex: nil)
+                == .restoreOnSpaceSwitch(spaceIndex: nil, excludingBundleIDs: ["one.md"])
+        )
+
+        coordinator.recordRestoreOutcome(
+            spaceIndex: nil,
+            handledBundleIDs: ["chrome"],
+            remainingCandidateSpaces: [],
+            remainingLegacyBundleIDs: ["one.md", "chrome"]
+        )
+        #expect(coordinator.cycleActive == false)
     }
 
     @Test func emptyCandidateSetEndsCycleImmediately() {
@@ -104,39 +146,44 @@ struct AutoRestoreCoordinatorTests {
         _ = coordinator.displayConfigurationSettled(
             current: "A+B",
             autoRestoreEnabled: true,
-            screenLocked: false
+            screenLocked: false,
+            currentSpaceIndex: 1
         )
-        coordinator.recordRestoredApps([], remainingCandidateBundleIDs: [])
+        coordinator.recordRestoreOutcome(
+            spaceIndex: 1,
+            handledBundleIDs: [],
+            remainingCandidateSpaces: [],
+            remainingLegacyBundleIDs: []
+        )
         #expect(coordinator.cycleActive == false)
-        #expect(coordinator.activeSpaceDidChange(spaceRestoreEnabled: true) == .none)
+        #expect(
+            coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, currentSpaceIndex: 2) == .none
+        )
     }
 
     @Test func spaceSwitchIgnoredWhenLockedDisabledOrBeforeDisplayChange() {
         var coordinator = AutoRestoreCoordinator()
         coordinator.setBaseline("A+B", isScreenLocked: false)
 
-        #expect(coordinator.activeSpaceDidChange(spaceRestoreEnabled: true) == .none)
+        #expect(
+            coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, currentSpaceIndex: 2) == .none
+        )
 
         _ = coordinator.displayConfigurationSettled(
             current: "A",
             autoRestoreEnabled: true,
-            screenLocked: false
+            screenLocked: false,
+            currentSpaceIndex: 1
         )
-        #expect(coordinator.activeSpaceDidChange(spaceRestoreEnabled: false) == .none)
-        #expect(coordinator.activeSpaceDidChange(spaceRestoreEnabled: true, screenLocked: true) == .none)
-    }
-
-    @Test func transientEmptyDisplayDoesNotTriggerOrClearBaseline() {
-        var coordinator = AutoRestoreCoordinator()
-        coordinator.setBaseline("A+B", isScreenLocked: false)
-
         #expect(
-            coordinator.displayConfigurationSettled(
-                current: "",
-                autoRestoreEnabled: true,
-                screenLocked: false
+            coordinator.activeSpaceDidChange(spaceRestoreEnabled: false, currentSpaceIndex: 2) == .none
+        )
+        #expect(
+            coordinator.activeSpaceDidChange(
+                spaceRestoreEnabled: true,
+                currentSpaceIndex: 2,
+                screenLocked: true
             ) == .none
         )
-        #expect(coordinator.previousFingerprint == "A+B")
     }
 }

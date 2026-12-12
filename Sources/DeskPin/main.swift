@@ -8,14 +8,14 @@ private func printHelp() {
 
     用法：
       DeskPin                     启动菜单栏常驻应用
-      DeskPin --save              合并保存当前显示器组合的可见窗口布局
+      DeskPin --save              保存当前桌面的可见窗口布局
       DeskPin --restore           按「快捷键目标」设置恢复布局
-      DeskPin --restore laptop    恢复笔记本单屏布局
+      DeskPin --restore laptop    恢复主屏单屏布局
       DeskPin --restore multi     恢复当前外接屏组合的多屏布局
-      DeskPin --list              列出当前显示器及可见标准窗口坐标
+      DeskPin --list              列出当前桌面、显示器及可见标准窗口坐标
       DeskPin --help              显示此帮助信息
 
-    全局快捷键：⌃⌥⌘S 合并保存，⌃⌥⌘R 恢复布局。
+    全局快捷键：⌃⌥⌘S 保存当前桌面，⌃⌥⌘R 恢复布局。
     """)
 }
 
@@ -53,11 +53,12 @@ if let command = arguments.first {
             let result = try CaptureEngine.captureAndSave(store: store)
             let destination = switch result.slot {
             case .laptop:
-                "笔记本布局"
+                "主屏布局"
             case .multiDisplay(let count):
                 "多屏布局（\(count) 台外接显示器）"
             }
-            print("已捕获 \(result.capturedWindowCount) 个窗口，合并后共保留 \(result.totalWindowCount) 个窗口 -> \(destination)")
+            let spaceTag = result.spaceIndex.map { "桌面 \($0) " } ?? ""
+            print("已保存\(spaceTag)\(result.capturedWindowCount) 个窗口（共保留 \(result.totalWindowCount) 个窗口）-> \(destination)")
             print(store.fileURL.path)
             exit(0)
         } catch {
@@ -83,7 +84,15 @@ if let command = arguments.first {
             printHelp()
             exit(1)
         }
-        let report = RestoreEngine.restore(target: target)
+        let configuration = DisplayConfiguration.current()
+        let spaceIndex = SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: configuration.builtIn?.info.uuid
+        )
+        let report = RestoreEngine.restore(
+            target: target,
+            spaceIndex: spaceIndex,
+            preloadedConfiguration: configuration
+        )
         print(report)
         exit(report.applied && report.failed == 0 ? 0 : 1)
 

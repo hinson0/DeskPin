@@ -5,7 +5,19 @@ import CoreGraphics
 /// delegating orchestration decisions to `AutoRestoreCoordinator`.
 @MainActor
 final class DisplayChangeWatcher: NSObject {
-    typealias RestoreOutcome = (handled: Set<String>, remainingCandidates: Set<String>)
+    struct RestoreOutcome: Equatable, Sendable {
+        var spaceIndex: Int?
+        var handledBundleIDs: Set<String>
+        var remainingCandidateSpaces: Set<Int>
+        var remainingLegacyBundleIDs: Set<String>
+
+        static let empty = RestoreOutcome(
+            spaceIndex: nil,
+            handledBundleIDs: [],
+            remainingCandidateSpaces: [],
+            remainingLegacyBundleIDs: []
+        )
+    }
 
     private let displaySettleDelay: TimeInterval
     private let unlockSettleDelay: TimeInterval
@@ -99,8 +111,6 @@ final class DisplayChangeWatcher: NSObject {
     }
 
     @objc private func screenParametersChanged(_ notification: Notification) {
-        // Cancel pending Space-switch settle so a display plug transition never
-        // races with a stale Space cycle before the 1.5s display settle fires.
         spaceTimer?.invalidate()
         spaceTimer = nil
         scheduleTimer(&displayTimer, delay: displaySettleDelay) { [weak self] in
@@ -143,20 +153,28 @@ final class DisplayChangeWatcher: NSObject {
 
     private func settleDisplayChange() {
         displayTimer = nil
-        let current = DisplayConfiguration.current().fingerprint
+        let configuration = DisplayConfiguration.current()
         let locked = Self.currentSessionScreenLocked()
+        let spaceIndex = locked ? nil : SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: configuration.builtIn?.info.uuid
+        )
         let action = coordinator.displayConfigurationSettled(
-            current: current,
+            current: configuration.fingerprint,
             autoRestoreEnabled: isDisplayAutoRestoreEnabled(),
-            screenLocked: locked
+            screenLocked: locked,
+            currentSpaceIndex: spaceIndex
         )
         execute(action)
     }
 
     private func settleUnlock() {
         unlockTimer = nil
+        let spaceIndex = SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: DisplayConfiguration.current().builtIn?.info.uuid
+        )
         let action = coordinator.screenDidUnlock(
-            autoRestoreEnabled: isDisplayAutoRestoreEnabled()
+            autoRestoreEnabled: isDisplayAutoRestoreEnabled(),
+            currentSpaceIndex: spaceIndex
         )
         execute(action)
     }
@@ -164,8 +182,12 @@ final class DisplayChangeWatcher: NSObject {
     private func settleSpaceChange() {
         spaceTimer = nil
         let locked = Self.currentSessionScreenLocked()
+        let spaceIndex = locked ? nil : SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: DisplayConfiguration.current().builtIn?.info.uuid
+        )
         let action = coordinator.activeSpaceDidChange(
             spaceRestoreEnabled: isSpaceAutoRestoreEnabled(),
+            currentSpaceIndex: spaceIndex,
             screenLocked: locked
         )
         execute(action)
@@ -174,9 +196,11 @@ final class DisplayChangeWatcher: NSObject {
     private func execute(_ action: AutoRestoreCoordinator.Action) {
         guard action != .none else { return }
         let outcome = onAction(action)
-        coordinator.recordRestoredApps(
-            outcome.handled,
-            remainingCandidateBundleIDs: outcome.remainingCandidates
+        coordinator.recordRestoreOutcome(
+            spaceIndex: outcome.spaceIndex,
+            handledBundleIDs: outcome.handledBundleIDs,
+            remainingCandidateSpaces: outcome.remainingCandidateSpaces,
+            remainingLegacyBundleIDs: outcome.remainingLegacyBundleIDs
         )
     }
 

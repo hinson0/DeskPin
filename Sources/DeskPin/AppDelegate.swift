@@ -3,6 +3,16 @@ import Carbon
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private final class SavedAppRemovalTarget: NSObject {
+        let bundleID: String
+        let spaceIndex: Int?
+
+        init(bundleID: String, spaceIndex: Int?) {
+            self.bundleID = bundleID
+            self.spaceIndex = spaceIndex
+        }
+    }
+
     private var statusItem: NSStatusItem!
     private var restoreHotKey: GlobalHotKey?
     private var saveHotKey: GlobalHotKey?
@@ -14,6 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let restoreHotKeyDisplay = "⌃⌥⌘R"
     private let saveHotKeyDisplay = "⌃⌥⌘S"
+    private static let menuBarSymbolConfig = NSImage.SymbolConfiguration(
+        pointSize: 15,
+        weight: .medium
+    )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -72,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.loadLibrary()?.autoRestoreOnSpaceChange ?? false
             },
             onAction: { [weak self] action in
-                self?.handleCoordinatorAction(action) ?? ([], [])
+                self?.handleCoordinatorAction(action) ?? .empty
             }
         )
         watcher.start()
@@ -89,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func handleCoordinatorAction(
         _ action: AutoRestoreCoordinator.Action
     ) -> DisplayChangeWatcher.RestoreOutcome {
-        guard AXPermission.isTrusted else { return ([], []) }
+        guard AXPermission.isTrusted else { return .empty }
         let configuration = DisplayConfiguration.current()
         guard let library = loadLibrary(configuration: configuration),
               RestoreEngine.hasLayout(
@@ -97,34 +111,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   library: library,
                   configuration: configuration
               ) else {
-            return ([], [])
+            return .empty
         }
 
         switch action {
         case .none:
-            return ([], [])
-        case .restoreAllForCurrentSpace:
+            return .empty
+        case .restoreAllForCurrentSpace(let spaceIndex):
+            let resolvedSpace = spaceIndex ?? SpaceDetector.currentDesktopSpaceIndex(
+                preferredDisplayUUID: configuration.builtIn?.info.uuid
+            )
             let report = restore(
                 target: .displayChange,
+                spaceIndex: resolvedSpace,
                 preloadedConfiguration: configuration,
                 preloadedLibrary: library
             )
-            return (
-                report?.handledBundleIDs ?? [],
-                report?.activeSavedBundleIDs ?? []
+            return DisplayChangeWatcher.RestoreOutcome(
+                spaceIndex: resolvedSpace,
+                handledBundleIDs: report?.handledBundleIDs ?? [],
+                remainingCandidateSpaces: report?.savedSpaceIndices ?? [],
+                remainingLegacyBundleIDs: report?.activeLegacyBundleIDs ?? []
             )
-        case .restoreRemainingApps(let excluding):
+        case .restoreOnSpaceSwitch(let spaceIndex, let excluding):
+            let resolvedSpace = spaceIndex ?? SpaceDetector.currentDesktopSpaceIndex(
+                preferredDisplayUUID: configuration.builtIn?.info.uuid
+            )
             let report = restore(
                 target: .displayChange,
+                spaceIndex: resolvedSpace,
                 excludingBundleIDs: excluding,
                 isIncrementalSpaceRestore: true,
                 quietWhenNothingMatched: true,
                 preloadedConfiguration: configuration,
                 preloadedLibrary: library
             )
-            return (
-                report?.handledBundleIDs ?? [],
-                report?.activeSavedBundleIDs ?? []
+            return DisplayChangeWatcher.RestoreOutcome(
+                spaceIndex: resolvedSpace,
+                handledBundleIDs: report?.handledBundleIDs ?? [],
+                remainingCandidateSpaces: report?.savedSpaceIndices ?? [],
+                remainingLegacyBundleIDs: report?.activeLegacyBundleIDs ?? []
             )
         }
     }
@@ -140,21 +166,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Actions
 
     @objc private func restoreLaptop() {
-        _ = restore(target: .laptop)
+        let config = DisplayConfiguration.current()
+        let space = SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: config.builtIn?.info.uuid
+        )
+        _ = restore(target: .laptop, spaceIndex: space, preloadedConfiguration: config)
     }
 
     @objc private func restoreMultiDisplay() {
-        _ = restore(target: .multiDisplay)
+        let config = DisplayConfiguration.current()
+        let space = SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: config.builtIn?.info.uuid
+        )
+        _ = restore(target: .multiDisplay, spaceIndex: space, preloadedConfiguration: config)
     }
 
     private func restoreShortcutTarget() {
+        let config = DisplayConfiguration.current()
+        let space = SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: config.builtIn?.info.uuid
+        )
         let target = (try? RestoreEngine.shortcutTarget(store: store)) ?? .connectedDisplays
-        _ = restore(target: target)
+        _ = restore(target: target, spaceIndex: space, preloadedConfiguration: config)
     }
 
     @discardableResult
     private func restore(
         target: RestoreTarget,
+        spaceIndex: Int? = nil,
         excludingBundleIDs: Set<String> = [],
         isIncrementalSpaceRestore: Bool = false,
         quietWhenNothingMatched: Bool = false,
@@ -177,6 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let report = RestoreEngine.restore(
             target: target,
+            spaceIndex: spaceIndex,
             excludingBundleIDs: excludingBundleIDs,
             isIncrementalSpaceRestore: isIncrementalSpaceRestore,
             preloadedConfiguration: preloadedConfiguration,
@@ -219,11 +259,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let result = try CaptureEngine.captureAndSave(store: store)
             showIcon(
                 symbol: "checkmark.rectangle",
-                description: "布局已合并保存"
+                description: "布局已保存"
             )
+            let spaceLabel = result.spaceIndex.map { "桌面 \($0)（" } ?? "（"
             statusItem.button?.toolTip =
-                "DeskPin — 本次捕获 \(result.capturedWindowCount) 个窗口，" +
-                "共保留 \(result.totalWindowCount) 个窗口（\(result.slot.feedbackDescription)）"
+                "DeskPin — 已保存\(spaceLabel)捕获 \(result.capturedWindowCount) 个窗口，" +
+                "共保留 \(result.totalWindowCount) 个窗口 · \(result.slot.feedbackDescription)）"
         } catch {
             showFailure(
                 description: "无法保存布局",
@@ -235,16 +276,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func removeSavedApp(_ sender: NSMenuItem) {
-        guard let bundleID = sender.representedObject as? String else { return }
+        guard let target = sender.representedObject as? SavedAppRemovalTarget else { return }
         let configuration = DisplayConfiguration.current()
         updateLibrary(failureDescription: "移除应用") { library in
-            _ = library.removeApp(bundleID: bundleID, for: configuration)
+            _ = library.removeApp(
+                bundleID: target.bundleID,
+                spaceIndex: target.spaceIndex,
+                for: configuration
+            )
+        }
+    }
+
+    @objc private func clearCurrentSpaceLayout() {
+        let configuration = DisplayConfiguration.current()
+        guard let space = SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: configuration.builtIn?.info.uuid
+        ) else {
+            return
+        }
+        updateLibrary(failureDescription: "清空当前桌面布局") { library in
+            _ = library.clearSpace(space, for: configuration)
         }
     }
 
     @objc private func clearCurrentLayout() {
         let configuration = DisplayConfiguration.current()
-        updateLibrary(failureDescription: "清空布局") { library in
+        updateLibrary(failureDescription: "清空全部布局") { library in
             _ = library.clearLayout(for: configuration)
         }
     }
@@ -335,6 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var trusted: Bool
         var configuration: DisplayConfiguration
         var library: LayoutLibrary?
+        var currentSpaceIndex: Int?
 
         var multiDisplayLayout: Layout? {
             guard let library else { return nil }
@@ -348,8 +406,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return nil
         }
 
-        var savedApps: [SavedAppSummary] {
-            library?.savedApps(for: configuration) ?? []
+        var savedAppGroups: [SavedSpaceGroup] {
+            library?.savedAppGroups(for: configuration) ?? []
+        }
+
+        var totalSavedAppsCount: Int {
+            savedAppGroups.reduce(0) { $0 + $1.apps.count }
         }
 
         var canRestoreLaptop: Bool {
@@ -375,7 +437,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let state = MenuState(
             trusted: AXPermission.isTrusted,
             configuration: configuration,
-            library: loadLibrary(configuration: configuration)
+            library: loadLibrary(configuration: configuration),
+            currentSpaceIndex: SpaceDetector.currentDesktopSpaceIndex(
+                preferredDisplayUUID: configuration.builtIn?.info.uuid
+            )
         )
 
         if !state.trusted {
@@ -428,13 +493,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func addActionItems(to menu: NSMenu, state: MenuState) {
-        let laptop = actionItem("恢复笔记本布局", #selector(restoreLaptop))
+        let laptop = actionItem("恢复主屏布局", #selector(restoreLaptop))
         laptop.isEnabled = state.canRestoreLaptop
         let multi = actionItem("恢复多屏布局", #selector(restoreMultiDisplay))
         multi.isEnabled = state.canRestoreMultiDisplay
         setHotKeyBadge(on: state.shortcutRestoresMultiDisplay ? multi : laptop, key: "r")
 
-        let save = actionItem("保存当前布局（合并）", #selector(saveLayout))
+        let saveTitle = state.currentSpaceIndex.map { "保存桌面 \($0) 布局" } ?? "保存当前布局"
+        let save = actionItem(saveTitle, #selector(saveLayout))
         setHotKeyBadge(on: save, key: "s")
         save.isEnabled = state.trusted
 
@@ -442,32 +508,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func savedAppsItem(state: MenuState) -> NSMenuItem {
-        let apps = state.savedApps
+        let groups = state.savedAppGroups
+        let totalCount = state.totalSavedAppsCount
         let submenu = NSMenu()
         submenu.autoenablesItems = false
 
-        if apps.isEmpty {
+        if groups.isEmpty {
             let empty = NSMenuItem(title: "当前显示器组合暂无已保存应用", action: nil, keyEquivalent: "")
             empty.isEnabled = false
             submenu.addItem(empty)
         } else {
-            for app in apps {
-                let title = "\(app.appName)（\(app.windowCount) 窗口 · \(app.displaySummary)）"
-                let appItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                let appSubmenu = NSMenu()
-                appSubmenu.autoenablesItems = false
-                let removeItem = actionItem("移除「\(app.appName)」", #selector(removeSavedApp(_:)))
-                removeItem.representedObject = app.bundleID
-                appSubmenu.addItem(removeItem)
-                appItem.submenu = appSubmenu
-                submenu.addItem(appItem)
+            for (groupOffset, group) in groups.enumerated() {
+                if groupOffset > 0 {
+                    submenu.addItem(.separator())
+                }
+                let headerTitle: String
+                if let idx = group.spaceIndex {
+                    let suffix = (idx == state.currentSpaceIndex) ? "（当前）" : ""
+                    headerTitle = "── 桌面 \(idx)\(suffix) ──"
+                } else {
+                    headerTitle = "── 通用（旧版） ──"
+                }
+                let header = NSMenuItem(title: headerTitle, action: nil, keyEquivalent: "")
+                header.isEnabled = false
+                submenu.addItem(header)
+
+                for app in group.apps {
+                    let title = "\(app.displaySummary) · \(app.appName)（\(app.windowCount) 窗口）"
+                    let appItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                    let appSubmenu = NSMenu()
+                    appSubmenu.autoenablesItems = false
+                    let removeItem = actionItem("移除「\(app.appName)」", #selector(removeSavedApp(_:)))
+                    removeItem.representedObject = SavedAppRemovalTarget(
+                        bundleID: app.bundleID,
+                        spaceIndex: app.spaceIndex
+                    )
+                    appSubmenu.addItem(removeItem)
+                    appItem.submenu = appSubmenu
+                    submenu.addItem(appItem)
+                }
             }
+
             submenu.addItem(.separator())
-            let clearItem = actionItem("清空当前显示器布局", #selector(clearCurrentLayout))
-            submenu.addItem(clearItem)
+            if let currentSpace = state.currentSpaceIndex,
+               groups.contains(where: { $0.spaceIndex == currentSpace }) {
+                submenu.addItem(actionItem(
+                    "清空当前桌面布局（桌面 \(currentSpace)）",
+                    #selector(clearCurrentSpaceLayout)
+                ))
+            }
+            submenu.addItem(actionItem("清空全部布局", #selector(clearCurrentLayout)))
         }
 
-        let parent = NSMenuItem(title: "已保存的应用 (\(apps.count))", action: nil, keyEquivalent: "")
+        let parent = NSMenuItem(title: "已保存的应用 (\(totalCount))", action: nil, keyEquivalent: "")
         parent.submenu = submenu
         parent.isEnabled = state.library != nil
         return parent
@@ -525,13 +618,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return ["布局配置文件无法读取"]
         }
         let laptopLine = library.laptop.map {
-            "笔记本布局：已保存 \(formattedDate($0.savedAt))"
-        } ?? "笔记本布局：未保存"
+            "主屏单屏布局：已保存 \(formattedDate($0.savedAt))"
+        } ?? "主屏单屏布局：未保存"
 
         let count = state.configuration.externalCount
         let connectedLine: String
         if state.configuration.isLaptopOnly {
-            connectedLine = "当前显示器：仅内建屏幕"
+            connectedLine = "当前显示器：仅主屏"
         } else {
             let prefix = "外接屏 (\(count) 台)"
             connectedLine = state.multiDisplayLayout.map {
@@ -616,14 +709,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showBaseIcon(preserveTooltip: Bool = false) {
-        if let image = Self.menuBarIcon {
-            statusItem.button?.image = image
-        } else {
-            showIcon(symbol: "pin.square", description: "DeskPin")
-        }
+        showIcon(symbol: "pin.fill", description: "DeskPin")
         if !preserveTooltip {
             statusItem.button?.toolTip =
-                "DeskPin（桌钉）— 恢复 \(restoreHotKeyDisplay)，合并保存 \(saveHotKeyDisplay)"
+                "DeskPin（桌钉）— 恢复 \(restoreHotKeyDisplay)，保存 \(saveHotKeyDisplay)"
         }
     }
 
@@ -635,20 +724,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         scheduleBaseIconReset(preserveTooltip: true)
     }
 
-    private static let menuBarIcon: NSImage? = {
-        guard let url = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png"),
-              let image = NSImage(contentsOf: url) else { return nil }
-        image.isTemplate = true
-        image.size = NSSize(width: 18, height: 18)
-        image.accessibilityDescription = "DeskPin"
-        return image
-    }()
-
     private func showIcon(symbol: String, description: String) {
-        let image = NSImage(
+        let base = NSImage(
             systemSymbolName: symbol,
             accessibilityDescription: description
         )
+        let image = base?.withSymbolConfiguration(Self.menuBarSymbolConfig) ?? base
         image?.isTemplate = true
         statusItem.button?.image = image
     }
@@ -660,7 +741,7 @@ private extension ShortcutTarget {
     var menuTitle: String {
         switch self {
         case .connectedDisplays: return "自动检测"
-        case .laptop: return "笔记本布局"
+        case .laptop: return "主屏布局"
         case .multiDisplay: return "多屏布局"
         }
     }
@@ -670,7 +751,7 @@ private extension SaveSlot {
     var feedbackDescription: String {
         switch self {
         case .laptop:
-            return "笔记本布局"
+            return "主屏布局"
         case .multiDisplay(let count):
             return "\(count) 台外接屏布局"
         }

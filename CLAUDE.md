@@ -14,7 +14,8 @@ swift test --disable-sandbox
 
 ## 核心架构
 
-- `Sources/DeskPin/Models.swift`：`LayoutLibrary`（支持按 `bundleID` 增量合并保存 `merge`、单 App 移除 `removeApp`、清空 `clearLayout` 与 `autoRestoreOnSpaceChange`）。
+- `Sources/DeskPin/Models.swift`：`LayoutLibrary`（支持按 `spaceIndex` 独立刷新/保存、单 App 按桌面移除 `removeApp`、清空当前桌面 `clearSpace` 与分组排序 `savedAppGroups`）。
+- `Sources/DeskPin/SpaceDetector.swift`：通过 `dlsym` 只读探测当前标准桌面编号（桌面 1 / 2），查不到时返回 `nil` 优雅降级。
 - `Sources/DeskPin/LayoutStore.swift`：读写 `~/Library/Application Support/DeskPin/layouts.json`，首次无配置时只读迁移原 `Realign/layouts.json`。
 - `Sources/DeskPin/AutoRestoreCoordinator.swift`：纯状态机，协调显示器变化、锁屏延迟补恢复、以及每轮插拔后切桌面单次归位。
 - `Sources/DeskPin/DisplayChangeWatcher.swift`：监听屏幕参数变化（1.5s 防抖）、锁屏/解锁通知和 `NSWorkspace.activeSpaceDidChangeNotification`。

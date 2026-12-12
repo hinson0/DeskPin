@@ -130,6 +130,22 @@ struct UpdateManagerTests {
         #expect(UpdateManager.findAppBundle(in: base)?.lastPathComponent == "DeskPin.app")
     }
 
+    @Test func windowsForSpaceSelectsExactSpaceAndUnmigratedLegacyOnly() {
+        let windows = [
+            WindowRecord(bundleID: "chrome", appName: "Chrome", title: "", indexInApp: 0, displayUUID: "D", frame: .zero, spaceIndex: 1),
+            WindowRecord(bundleID: "chrome", appName: "Chrome", title: "", indexInApp: 0, displayUUID: "B", frame: .zero, spaceIndex: 2),
+            WindowRecord(bundleID: "legacyOnly", appName: "Legacy", title: "", indexInApp: 0, displayUUID: "D", frame: .zero, spaceIndex: nil),
+        ]
+
+        let forSpace1 = RestoreEngine.windowsForSpace(from: windows, spaceIndex: 1)
+        #expect(forSpace1.map(\.displayUUID) == ["D", "D"])
+        #expect(forSpace1.map(\.bundleID) == ["chrome", "legacyOnly"])
+
+        let forSpace2 = RestoreEngine.windowsForSpace(from: windows, spaceIndex: 2)
+        #expect(forSpace2.map(\.displayUUID) == ["B", "D"])
+        #expect(forSpace2.map(\.bundleID) == ["chrome", "legacyOnly"])
+    }
+
     @Test func remainingWindowsExcludesHandledApps() {
         let windows = [
             WindowRecord(bundleID: "a", appName: "A", title: "", indexInApp: 0, displayUUID: "D", frame: .zero),
