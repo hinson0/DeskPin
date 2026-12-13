@@ -112,6 +112,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         viewModel.onSetShortcutTarget = { [weak self] target in
             self?.setShortcutTarget(target)
         }
+        viewModel.onSetAppearance = { [weak self] appearance in
+            self?.setAppearance(appearance)
+        }
         viewModel.onGrantAccessibility = { [weak self] in
             self?.promptForPermission()
         }
@@ -328,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             currentVersion: updateManager.currentVersionString,
             preferCurrentSpace: preferCurrentSpace
         )
+        mainWindowController?.applyAppearance(viewModel.library.appearance)
         updateStatusBarSpaceBadge(currentSpace)
     }
 
@@ -579,6 +583,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             $0.shortcutTarget = target
             return true
         }) {
+            refreshViewModel(preferCurrentSpace: false)
+        }
+    }
+
+    private func setAppearance(_ appearance: AppAppearance) {
+        if updateLibrary(failureDescription: "切换外观主题", {
+            $0.appearance = appearance
+            return true
+        }) {
+            mainWindowController?.applyAppearance(appearance)
             refreshViewModel(preferCurrentSpace: false)
         }
     }

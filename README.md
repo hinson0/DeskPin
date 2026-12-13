@@ -1,49 +1,121 @@
-# DeskPin（桌钉）
+<p align="center">
+  <img src="assets/app-icon.png" width="104" alt="桌钉图标">
+</p>
 
-基于 [hunterphillips/realign](https://github.com/hunterphillips/realign)（MIT）魔改的轻量级 macOS 全中文窗口布局菜单栏工具，专为**多显示器 + 多桌面（Space）**日常办公打磨。
+<h1 align="center">DeskPin（桌钉）</h1>
 
-## 核心能力
+<p align="center">桌钉为 macOS 14+ 的每个桌面分别保存单屏和多屏布局，插拔显示器后自动恢复窗口的位置和大小。</p>
 
-- **按桌面独立快照（桌面 1 / 桌面 2 各自管理）**：在「桌面 1」保存仅刷新桌面 1 的窗口快照并自动清理桌面 1 已关闭的窗口，完全不影响「桌面 2」；同名 App（如 Chrome、VS Code）在不同桌面互不覆盖，加载时自动清洗无桌面归属的历史残留记录。
-- **「暖白卡片台」原生独立主窗口 + 菜单栏实时桌面号**：左键点击菜单栏图标直接在当前桌面就地弹出主窗口（不拉回桌面 1、不占 Dock），图标右侧实时显示当前桌面编号（`1` / `2` / …）；左侧按真实比例绘制副屏 + 主屏窗口分布图并与右侧原生图标应用列表双向高亮联动，一键移除或行内确认清空；右键菜单栏图标保留精简快捷菜单。
-- **锁屏插线自动补恢复**：锁屏或合盖期间插/拔 HDMI 后，解锁进桌面那一刻自动补恢复 1 次；平时单纯锁屏再解锁不会打扰你的窗口。
-- **切桌面自动归位 1 次**：插拔显示器触发恢复后，每轮插拔每个桌面只自动归位 1 次；手动挪动窗口后再次切换不会被强扯回去。
-- **应用内自动更新**：对接 GitHub Releases（`hinson0/DeskPin`），支持自动/手动检查更新、下载解压校验并一键替换重启。
-- **无痛迁移原 Realign 配置**：首次启动若自身尚无布局且本机存在 Realign 的 `layouts.json`，自动复制迁移一份（不改动原 Realign 文件）。
+<p align="center">
+  <img alt="系统要求 macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-333333">
+  <img alt="Swift 6" src="https://img.shields.io/badge/Swift-6-E15332">
+  <a href="https://github.com/hinson0/DeskPin/releases/latest"><img alt="版本 v1.1.0" src="https://img.shields.io/badge/版本-v1.1.0-24745F"></a>
+  <a href="LICENSE"><img alt="MIT 许可" src="https://img.shields.io/badge/许可-MIT-526484"></a>
+</p>
 
-## 快捷键
+<p align="center"><strong><a href="https://github.com/hinson0/DeskPin/releases/latest">下载最新版 DeskPin</a></strong></p>
 
-- `⌃⌥⌘S`：保存当前桌面可见窗口布局
-- `⌃⌥⌘R`：立即恢复布局（按「快捷键目标」设置）
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshot-light.png">
+    <img src="assets/screenshot-light.png" width="720" alt="桌面 2 的双屏窗口分布图与已保存的应用列表">
+  </picture>
+</p>
 
-## 本地构建与安装
+<details>
+<summary>查看设置页界面</summary>
 
-环境要求：macOS 14+、Xcode / Swift 6 工具链。
+<p align="center">
+  <img src="assets/screenshot-settings.png" width="720" alt="设置页中的自动归位、快捷键恢复目标和已保存的屏幕组合">
+</p>
+
+</details>
+
+## 安装与授权
+
+1. 从 [GitHub 发布页](https://github.com/hinson0/DeskPin/releases/latest) 下载 `DeskPin-v1.1.0.zip` 或最新版压缩包。解压后将 `DeskPin.app` 拖到「应用程序」文件夹（`/Applications`），双击打开。
+2. 若系统提示无法验证开发者，确认来源可信且文件未被篡改后，前往「系统设置 → 隐私与安全性 → [仍要打开](https://support.apple.com/zh-cn/102445)」。也可在终端执行 `xattr -cr /Applications/DeskPin.app` 后重新打开。
+3. 在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 **DeskPin**，允许它读取和调整窗口。
+
+## 给每个桌面保存布局
+
+桌钉常驻菜单栏，不占用程序坞。图标右侧实时显示桌面编号。左键点击图标可在当前桌面打开独立主窗口，右键点击可打开快捷菜单。
+
+1. 在桌面 1 摆好窗口，按 `⌃⌥⌘S`。切到桌面 2，再摆好并保存。单屏、双屏和合盖外接屏各存一套。
+2. 挪动一个已保存的窗口，按 `⌃⌥⌘R` 看它归位。要恢复其他桌面，先切到那个桌面。已关闭的窗口需要先重新打开。
+
+| 全局快捷键 | 操作 |
+| --- | --- |
+| `⌃⌥⌘S` | 保存当前桌面的可见窗口布局 |
+| `⌃⌥⌘R` | 按「设置」里的「快捷键恢复目标」立即恢复，默认「随当前屏幕」，也可选「仅恢复多屏」或「仅恢复主屏」 |
+
+## 插拔显示器后自动归位
+
+在「设置」中开启 **显示器变化时自动恢复**（默认关闭），并保持 **切换桌面时自动归位** 开启。
+
+- **插拔外接屏**后，桌钉等屏幕参数稳定 1.5 秒，再按当前屏幕组合恢复布局。
+- **锁屏期间**插拔显示器（包括合盖后锁屏），解锁后补恢复一次。单纯锁屏再解锁不会移动窗口。
+- **切换桌面**时，桌钉只恢复本轮插拔后还没归位的桌面。每个桌面最多自动归位一次，之后手动挪过的窗口会留在新位置。
+
+## 管理布局
+
+- **按桌面保存快照。** 重新保存只刷新当前桌面，清掉已关闭窗口的记录。同一应用在其他桌面的布局保持不变。加载时自动清理没有桌面归属的旧记录。
+- **在「暖白卡片台」查看窗口。** 原生主窗口支持跟随系统，也可在设置里手动切换暖纸白浅色或深炭褐深色。左侧按屏幕比例展示双屏窗口分布，右侧列出应用及其原生图标。指向任一侧，另一侧会同步高亮。可一键移除单个应用的记录，或在行内确认清空所选桌面的布局。
+- **启动与更新。** 在「设置」中可开启「开机自动启动」。桌钉启动时会自动检查 [GitHub 新版本](https://github.com/hinson0/DeskPin/releases/latest)（间隔至少 24 小时），也可手动点「检查更新」。确认升级后，桌钉会校验应用标识、可执行文件和签名，在同一磁盘卷上备份旧版、替换并重启。
+
+## 更多用法
+
+<details>
+<summary>命令行用法</summary>
+
+在终端运行以下命令。若提示缺少辅助功能权限，请为当前终端授权。
 
 ```bash
-# 1. 创建十年本地自签名证书（强烈建议只跑一次，重装/本地升级不断辅助功能权限）
-./make-dev-cert.sh
-
-# 2. 构建并安装到 /Applications/DeskPin.app 并自动启动
-./build-app.sh install
-
-# 3. 打包 GitHub Release 安装包（输出 dist/DeskPin-v<version>.zip 与 SHA-256）
-./build-app.sh release
+deskpin="/Applications/DeskPin.app/Contents/MacOS/DeskPin"
+"$deskpin" --list            # 列出当前桌面、显示器和可见窗口坐标
+"$deskpin" --save            # 保存当前桌面布局
+"$deskpin" --restore         # 按快捷键恢复目标恢复
+"$deskpin" --restore laptop  # 恢复主屏单屏布局
+"$deskpin" --restore multi   # 恢复当前外接屏组合的布局
+"$deskpin" --help            # 查看帮助
 ```
 
-首次启动时，请按引导前往 **系统设置 → 隐私与安全性 → 辅助功能** 勾选 `DeskPin`。
+</details>
 
-## 命令行用法
+<details>
+<summary>从源码构建、测试与打包发版</summary>
+
+需要 macOS 14 或更高版本，以及带 Swift 6 工具链的 Xcode。在仓库根目录运行以下命令。
 
 ```bash
-DeskPin --list             # 列出当前桌面、显示器与可见标准窗口坐标
-DeskPin --save             # 保存当前桌面的显示器组合布局
-DeskPin --restore          # 按快捷键目标恢复
-DeskPin --restore laptop   # 恢复主屏单屏布局
-DeskPin --restore multi    # 恢复多屏布局
+./make-dev-cert.sh            # 首次构建前创建本地签名证书
+./build-app.sh install        # 构建、安装到「应用程序」并启动
+swift test --disable-sandbox  # 运行测试
+./build-app.sh release        # 打包适用于苹果芯片和英特尔芯片的通用版本
 ```
 
-## 开源致谢与协议
+发版脚本生成 `dist/DeskPin-v1.1.0.zip` 并输出 SHA-256，供手动核对。应用内更新不会自动比对这个值。
 
-- 上游项目：[hunterphillips/realign](https://github.com/hunterphillips/realign)
-- 开源协议：[MIT License](LICENSE)
+</details>
+
+<details>
+<summary>常见问题 · Realign 迁移、重装授权、桌面编号</summary>
+
+**布局保存在哪里？能沿用 Realign 的布局吗？**
+
+配置保存在 `~/Library/Application Support/DeskPin/layouts.json`。首次加载时，若桌钉还没有自己的配置文件，会从 `~/Library/Application Support/Realign/layouts.json` 复制有桌面归属的记录，原文件保持不变。
+
+**本地重装后，怎样避免反复授权辅助功能？**
+
+首次构建前运行一次 `./make-dev-cert.sh`，按提示在钥匙串中信任自签名证书 `deskpin-dev`。以后用同一证书构建，系统更容易识别为同一应用。找不到有效证书时，脚本会改用临时签名，重装后可能需要重新授权。
+
+**为什么菜单栏没有桌面编号？**
+
+桌钉只给普通桌面编号。全屏和分屏空间不计入编号，也不会套用普通桌面的布局。若系统无法提供编号，保存时会按桌面 1 处理。**请先切回普通桌面，确认编号后再保存**，以免覆盖桌面 1 的布局。
+
+</details>
+
+## 致谢与许可
+
+桌钉基于 [hunterphillips/realign](https://github.com/hunterphillips/realign) 开发，采用 [MIT License](LICENSE)。

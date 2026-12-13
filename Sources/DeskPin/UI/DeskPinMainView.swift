@@ -23,6 +23,7 @@ struct DeskPinMainView: View {
 
                 contentArea
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(nil, value: viewModel.selectedTab)
 
                 bottomBar
             }
@@ -35,8 +36,9 @@ struct DeskPinMainView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .preferredColorScheme(viewModel.library.appearance.swiftUIColorScheme)
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: viewModel.toast?.id)
-        .frame(minWidth: 780, minHeight: 520)
+        .frame(minWidth: 780, maxWidth: .infinity, minHeight: 540, maxHeight: .infinity)
     }
 
     // MARK: - Top Navigation Header
@@ -99,7 +101,9 @@ struct DeskPinMainView: View {
     }
 
     private var tabSwitcher: some View {
-        HStack(spacing: 3) {
+        let tabHeight: CGFloat = 26
+
+        return HStack(spacing: 3) {
             ForEach(viewModel.availableSpaceIndices, id: \.self) { spaceIndex in
                 let tab = DeskPinViewModel.MainTab.space(spaceIndex)
                 let isSelected = viewModel.selectedTab == tab
@@ -108,11 +112,9 @@ struct DeskPinMainView: View {
                 let count = viewModel.savedAppCount(in: spaceIndex)
 
                 Button {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                        viewModel.selectedTab = tab
-                        viewModel.pendingClearSpace = nil
-                        viewModel.highlightedBundleID = nil
-                    }
+                    viewModel.selectedTab = tab
+                    viewModel.pendingClearSpace = nil
+                    viewModel.highlightedBundleID = nil
                 } label: {
                     HStack(spacing: 5) {
                         if isCurrent {
@@ -131,7 +133,7 @@ struct DeskPinMainView: View {
                         }
                     }
                     .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
+                    .frame(height: tabHeight)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(isSelected ? DeskPinTheme.card : (isHovered ? DeskPinTheme.surfaceHover : Color.clear))
@@ -151,10 +153,8 @@ struct DeskPinMainView: View {
             let isSettings = viewModel.selectedTab == .settings
             let isSettingsHovered = viewModel.hoveredTab == .settings && !isSettings
             Button {
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                    viewModel.selectedTab = .settings
-                    viewModel.pendingClearSpace = nil
-                }
+                viewModel.selectedTab = .settings
+                viewModel.pendingClearSpace = nil
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "slider.horizontal.3")
@@ -169,7 +169,7 @@ struct DeskPinMainView: View {
                 }
                 .foregroundStyle(isSettings ? DeskPinTheme.textPrimary : DeskPinTheme.textSecondary)
                 .padding(.horizontal, 11)
-                .padding(.vertical, 5)
+                .frame(height: tabHeight)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(isSettings ? DeskPinTheme.card : (isSettingsHovered ? DeskPinTheme.surfaceHover : Color.clear))
@@ -185,6 +185,7 @@ struct DeskPinMainView: View {
                 viewModel.hoveredTab = hovering ? .settings : (viewModel.hoveredTab == .settings ? nil : viewModel.hoveredTab)
             }
         }
+        .frame(height: tabHeight)
         .padding(3)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -584,9 +585,9 @@ struct DeskPinMainView: View {
 
     private var settingsWorkspace: some View {
         HStack(spacing: 14) {
-            // Left card: Automation & Hotkeys
-            VStack(alignment: .leading, spacing: 14) {
-                Text("自动归位与快捷键")
+            // Left card: Automation, Hotkeys & Appearance
+            VStack(alignment: .leading, spacing: 12) {
+                Text("自动归位与外观")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(DeskPinTheme.textPrimary)
 
@@ -638,6 +639,27 @@ struct DeskPinMainView: View {
                         shortcutOptionButton(.connectedDisplays, label: "随当前屏幕")
                         shortcutOptionButton(.multiDisplay, label: "仅恢复多屏")
                         shortcutOptionButton(.laptop, label: "仅恢复主屏")
+                    }
+                }
+
+                Divider()
+                    .overlay(DeskPinTheme.border)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("外观主题")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(DeskPinTheme.textPrimary)
+                        Spacer()
+                        Text("暖纸白 · 深炭褐")
+                            .font(.caption)
+                            .foregroundStyle(DeskPinTheme.textTertiary)
+                    }
+
+                    HStack(spacing: 6) {
+                        ForEach(AppAppearance.allCases, id: \.self) { appearance in
+                            appearanceOptionButton(appearance)
+                        }
                     }
                 }
 
@@ -749,11 +771,33 @@ struct DeskPinMainView: View {
                 .controlSize(.small)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(DeskPinTheme.surface)
         )
+    }
+
+    private func appearanceOptionButton(_ appearance: AppAppearance) -> some View {
+        let selected = viewModel.library.appearance == appearance
+        return Button {
+            viewModel.onSetAppearance?(appearance)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: appearance.symbolName)
+                    .font(.caption.weight(.semibold))
+                Text(appearance.displayName)
+                    .font(.callout.weight(selected ? .semibold : .medium))
+            }
+            .foregroundStyle(selected ? Color.white : DeskPinTheme.textSecondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(selected ? DeskPinTheme.action : DeskPinTheme.surface)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private func shortcutOptionButton(_ target: ShortcutTarget, label: String) -> some View {
@@ -925,6 +969,27 @@ struct DeskPinMainView: View {
                 .font(.caption)
                 .foregroundStyle(DeskPinTheme.textSecondary)
                 .monospacedDigit()
+
+            Button {
+                viewModel.onSetAppearance?(viewModel.library.appearance.next)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: viewModel.library.appearance.symbolName)
+                        .font(.caption)
+                    Text(viewModel.library.appearance.displayName)
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(DeskPinTheme.textSecondary)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(viewModel.hoveredAppearanceButton ? DeskPinTheme.surfaceHover : DeskPinTheme.surface)
+                )
+            }
+            .buttonStyle(.plain)
+            .onHover { viewModel.hoveredAppearanceButton = $0 }
+            .help("切换外观主题（当前：\(viewModel.library.appearance.displayName)，点击切换）")
 
             if case .available(let update) = viewModel.updateState {
                 Button {

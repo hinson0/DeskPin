@@ -52,12 +52,43 @@ enum ShortcutTarget: String, Codable, Sendable {
     case multiDisplay
 }
 
+enum AppAppearance: String, Codable, CaseIterable, Equatable, Sendable {
+    case system
+    case light
+    case dark
+
+    var displayName: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max.fill"
+        case .dark: "moon.fill"
+        }
+    }
+
+    var next: AppAppearance {
+        switch self {
+        case .system: .light
+        case .light: .dark
+        case .dark: .system
+        }
+    }
+}
+
 struct LayoutLibrary: Codable, Equatable, Sendable {
     /// The newest library format this binary reads and writes.
     static let currentVersion = 2
 
     var version: Int = currentVersion
     var shortcutTarget: ShortcutTarget = .connectedDisplays
+    var appearance: AppAppearance = .system
     var laptop: Layout?
     /// Keyed by `DisplayConfiguration.fingerprint`.
     var multiDisplay: [String: Layout] = [:]
@@ -398,6 +429,9 @@ extension LayoutLibrary {
         shortcutTarget = try container
             .decodeIfPresent(String.self, forKey: .shortcutTarget)
             .flatMap(ShortcutTarget.init(rawValue:)) ?? .connectedDisplays
+        appearance = try container
+            .decodeIfPresent(String.self, forKey: .appearance)
+            .flatMap(AppAppearance.init(rawValue:)) ?? .system
         laptop = try container.decodeIfPresent(Layout.self, forKey: .laptop)
         multiDisplay = try container.decodeIfPresent(
             [String: Layout].self,

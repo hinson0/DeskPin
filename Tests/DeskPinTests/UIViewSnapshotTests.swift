@@ -157,6 +157,54 @@ struct UIViewSnapshotTests {
     }
 
     @MainActor
+    @Test func mainWindowControllerLocksSizeAcrossTabSwitchesAndAppliesAppearance() {
+        let vm = DeskPinViewModel()
+        vm.applySnapshot(
+            trusted: true,
+            configuration: DisplayConfiguration(displays: []),
+            library: LayoutLibrary(),
+            loadError: nil,
+            currentSpaceIndex: 1,
+            loginItemEnabled: false,
+            updateState: .idle,
+            currentVersion: "1.1.0",
+            preferCurrentSpace: true
+        )
+
+        let controller = MainWindowController(viewModel: vm, onDidBecomeKey: {})
+        guard let window = controller.window else {
+            Issue.record("MainWindowController did not create an NSWindow")
+            return
+        }
+        let hostingController = window.contentViewController as? NSHostingController<DeskPinMainView>
+        #expect(hostingController?.sizingOptions == [])
+
+        window.layoutIfNeeded()
+        let initialSize = window.frame.size
+        #expect(window.contentView?.frame.size == NSSize(width: 860, height: 568))
+
+        for tab in [
+            DeskPinViewModel.MainTab.space(1),
+            .space(2),
+            .settings,
+            .space(1),
+        ] {
+            vm.selectedTab = tab
+            window.layoutIfNeeded()
+            #expect(window.frame.size == initialSize)
+        }
+
+        controller.applyAppearance(.light)
+        #expect(window.appearance?.name == .aqua)
+
+        controller.applyAppearance(.dark)
+        #expect(window.appearance?.name == .darkAqua)
+
+        controller.applyAppearance(.system)
+        #expect(window.appearance == nil)
+    }
+
+    @MainActor
     private func renderSnapshot(
         viewModel: DeskPinViewModel,
         appearance: NSAppearance.Name,
