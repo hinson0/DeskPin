@@ -377,6 +377,30 @@ struct LayoutMergeTests {
         #expect(FileManager.default.fileExists(atPath: realignURL.path))
     }
 
+    @Test func appearancePreferenceDefaultsRoundTripsAndFallsBackGracefully() throws {
+        let defaultLibrary = LayoutLibrary()
+        #expect(defaultLibrary.appearance == .system)
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        for appearance in [AppAppearance.light, AppAppearance.dark] {
+            var library = LayoutLibrary()
+            library.appearance = appearance
+            let data = try encoder.encode(library)
+            let decoded = try decoder.decode(LayoutLibrary.self, from: data)
+            #expect(decoded.appearance == appearance)
+        }
+
+        let missingJSON = Data(#"{"version":2,"multiDisplay":{}}"#.utf8)
+        let decodedMissing = try decoder.decode(LayoutLibrary.self, from: missingJSON)
+        #expect(decodedMissing.appearance == .system)
+
+        let unknownJSON = Data(#"{"version":2,"appearance":"neon","multiDisplay":{}}"#.utf8)
+        let decodedUnknown = try decoder.decode(LayoutLibrary.self, from: unknownJSON)
+        #expect(decodedUnknown.appearance == .system)
+    }
+
     private func window(
         _ bundleID: String,
         _ appName: String,

@@ -91,6 +91,7 @@ final class DeskPinViewModel {
     var hoveredTab: MainTab? = nil
     var hoveredRefresh: Bool = false
     var hoveredRemoveID: String? = nil
+    var hoveredAppearanceButton: Bool = false
     var toast: ToastMessage? = nil
     var pendingClearSpace: Int? = nil
     var pendingClearSlotID: String? = nil
@@ -113,6 +114,7 @@ final class DeskPinViewModel {
     var onToggleSpaceAutoRestore: (() -> Void)?
     var onToggleLoginItem: (() -> Void)?
     var onSetShortcutTarget: ((ShortcutTarget) -> Void)?
+    var onSetAppearance: ((AppAppearance) -> Void)?
     var onGrantAccessibility: (() -> Void)?
     var onCheckForUpdates: (() -> Void)?
     var onInstallUpdate: (() -> Void)?

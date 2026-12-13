@@ -12,6 +12,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         let rootView = DeskPinMainView(viewModel: viewModel)
         let hostingController = NSHostingController(rootView: rootView)
+        hostingController.sizingOptions = []
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 860, height: 568),
@@ -24,14 +25,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 780, height: 520)
+        window.minSize = NSSize(width: 780, height: 540)
+        window.contentMinSize = NSSize(width: 780, height: 540)
         window.backgroundColor = DeskPinTheme.groundNS
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.contentViewController = hostingController
+        window.setContentSize(NSSize(width: 860, height: 568))
         window.center()
 
         super.init(window: window)
         window.delegate = self
+    }
+
+    func applyAppearance(_ preference: AppAppearance) {
+        window?.appearance = preference.nsAppearance
+        window?.backgroundColor = DeskPinTheme.groundNS
     }
 
     @available(*, unavailable)
