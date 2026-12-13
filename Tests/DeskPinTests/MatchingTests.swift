@@ -315,7 +315,8 @@ struct MatchingTests {
         bundleID: String,
         title: String = "",
         index: Int,
-        displayUUID: String = "37D8832A-2D66-02CA-B9F7-8F30A301B230"
+        displayUUID: String = "37D8832A-2D66-02CA-B9F7-8F30A301B230",
+        spaceIndex: Int? = 1
     ) -> WindowRecord {
         WindowRecord(
             bundleID: bundleID,
@@ -323,7 +324,8 @@ struct MatchingTests {
             title: title,
             indexInApp: index,
             displayUUID: displayUUID,
-            frame: CGRect(x: index * 10, y: index * 20, width: 500, height: 400)
+            frame: CGRect(x: index * 10, y: index * 20, width: 500, height: 400),
+            spaceIndex: spaceIndex
         )
     }
 

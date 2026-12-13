@@ -207,7 +207,7 @@ struct LayoutMergeTests {
         #expect(library.laptop == nil)
     }
 
-    @Test func savedAppGroupsOrderBySpaceLegacyLastAndExternalBeforePrimary() {
+    @Test func savedAppGroupsOrderBySpaceAndExternalBeforePrimaryOmittingLegacyNil() {
         var library = LayoutLibrary()
         let legacy = Layout(
             savedAt: Date(timeIntervalSince1970: 50),
@@ -242,7 +242,7 @@ struct LayoutMergeTests {
         _ = library.merge(space1, spaceIndex: 1, for: docked)
 
         let groups = library.savedAppGroups(for: docked)
-        #expect(groups.map(\.spaceIndex) == [1, 2, nil])
+        #expect(groups.map(\.spaceIndex) == [1, 2])
 
         // Space 1 sorted: 副屏 (One Markdown) -> 主屏+副屏 (Chrome) -> 主屏 (Notion)
         #expect(groups[0].apps == [
@@ -256,11 +256,42 @@ struct LayoutMergeTests {
             SavedAppSummary(bundleID: "com.electron.dockerdesktop", appName: "Docker Desktop", windowCount: 1, displaySummary: "副屏", spaceIndex: 2),
             SavedAppSummary(bundleID: "com.microsoft.VSCode", appName: "Code", windowCount: 1, displaySummary: "主屏", spaceIndex: 2),
         ])
+    }
 
-        // Legacy nil group appears last with unknown display fallback.
-        #expect(groups[2].apps == [
-            SavedAppSummary(bundleID: "com.apple.Preview", appName: "Preview", windowCount: 1, displaySummary: "未知屏幕", spaceIndex: nil),
-        ])
+    @Test func pruneUnattributedRecordsRemovesLegacyNilEntriesAndEmptySlots() {
+        var library = LayoutLibrary(
+            laptop: Layout(
+                savedAt: Date(timeIntervalSince1970: 10),
+                displays: [DisplaysTests.builtIn.info],
+                windows: [
+                    window("com.apple.Safari", "Safari", index: 0, display: DisplaysTests.builtIn.info.uuid),
+                ]
+            ),
+            multiDisplay: [
+                docked.fingerprint: Layout(
+                    savedAt: Date(timeIntervalSince1970: 20),
+                    displays: docked.displays.map(\.info),
+                    windows: [
+                        window("com.tencent.xinWeChat", "微信", index: 0, display: DisplaysTests.builtIn.info.uuid),
+                        WindowRecord(
+                            bundleID: "com.google.Chrome",
+                            appName: "Google Chrome",
+                            title: "Chrome",
+                            indexInApp: 0,
+                            displayUUID: DisplaysTests.dell.info.uuid,
+                            frame: CGRect(x: 0, y: 0, width: 1000, height: 800),
+                            spaceIndex: 2
+                        ),
+                    ]
+                ),
+            ]
+        )
+
+        #expect(library.pruneUnattributedRecords() == true)
+        #expect(library.laptop == nil)
+        #expect(library.activeLayout(for: docked)?.windows.count == 1)
+        #expect(library.activeLayout(for: docked)?.windows.first?.spaceIndex == 2)
+        #expect(library.pruneUnattributedRecords() == false)
     }
 
     @Test func spaceAutoRestoreDefaultsToTrueWhenMissing() throws {
@@ -322,7 +353,15 @@ struct LayoutMergeTests {
                     savedAt: Date(timeIntervalSince1970: 1_786_000_000),
                     displays: docked.displays.map(\.info),
                     windows: [
-                        window("com.coderforart.One-Markdown", "One Markdown", index: 0, display: DisplaysTests.dell.info.uuid),
+                        WindowRecord(
+                            bundleID: "com.coderforart.One-Markdown",
+                            appName: "One Markdown",
+                            title: "One Markdown",
+                            indexInApp: 0,
+                            displayUUID: DisplaysTests.dell.info.uuid,
+                            frame: CGRect(x: 0, y: 0, width: 1000, height: 800),
+                            spaceIndex: 1
+                        ),
                     ]
                 ),
             ],

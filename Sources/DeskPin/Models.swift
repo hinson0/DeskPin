@@ -222,8 +222,57 @@ extension LayoutLibrary {
         }
     }
 
-    /// Groups saved apps by desktop Space (ascending 1, 2, ... then legacy `nil`),
-    /// and sorts within each group with external display (`副屏`) before primary (`主屏`).
+    /// Removes any legacy records that lack a concrete desktop Space index (`spaceIndex == nil`).
+    /// Returns true if any records or empty slots were cleaned up.
+    @discardableResult
+    mutating func pruneUnattributedRecords() -> Bool {
+        var changed = false
+        if var laptopLayout = laptop {
+            let before = laptopLayout.windows.count
+            laptopLayout.windows.removeAll { $0.spaceIndex == nil }
+            if laptopLayout.windows.count != before {
+                changed = true
+            }
+            if laptopLayout.windows.isEmpty {
+                laptop = nil
+                changed = true
+            } else {
+                laptop = laptopLayout
+            }
+        }
+        for key in Array(multiDisplay.keys) {
+            guard var layout = multiDisplay[key] else { continue }
+            let before = layout.windows.count
+            layout.windows.removeAll { $0.spaceIndex == nil }
+            if layout.windows.count != before {
+                changed = true
+            }
+            if layout.windows.isEmpty {
+                multiDisplay.removeValue(forKey: key)
+                changed = true
+            } else {
+                multiDisplay[key] = layout
+            }
+        }
+        return changed
+    }
+
+    /// Clears the saved laptop-only layout slot directly.
+    @discardableResult
+    mutating func clearLaptopSlot() -> Bool {
+        guard laptop != nil else { return false }
+        laptop = nil
+        return true
+    }
+
+    /// Clears a specific multi-display layout slot by its fingerprint key.
+    @discardableResult
+    mutating func clearMultiDisplaySlot(forKey key: String) -> Bool {
+        multiDisplay.removeValue(forKey: key) != nil
+    }
+
+    /// Groups saved apps by desktop Space (ascending 1, 2, ...), omitting any legacy `nil`
+    /// records, and sorts within each group with external display (`副屏`) before primary (`主屏`).
     func savedAppGroups(for configuration: DisplayConfiguration) -> [SavedSpaceGroup] {
         guard let layout = activeLayout(for: configuration) else { return [] }
         let displaysByUUID = Dictionary(
@@ -231,23 +280,17 @@ extension LayoutLibrary {
             uniquingKeysWith: { first, _ in first }
         )
 
-        var spaceKeys: [Int?] = []
-        var recordsBySpace: [Int?: [WindowRecord]] = [:]
+        var spaceKeys: [Int] = []
+        var recordsBySpace: [Int: [WindowRecord]] = [:]
         for record in layout.windows {
-            if recordsBySpace[record.spaceIndex] == nil {
-                spaceKeys.append(record.spaceIndex)
+            guard let space = record.spaceIndex else { continue }
+            if recordsBySpace[space] == nil {
+                spaceKeys.append(space)
             }
-            recordsBySpace[record.spaceIndex, default: []].append(record)
+            recordsBySpace[space, default: []].append(record)
         }
 
-        let sortedSpaces = spaceKeys.sorted { lhs, rhs in
-            switch (lhs, rhs) {
-            case (let l?, let r?): return l < r
-            case (_?, nil): return true
-            case (nil, _?): return false
-            case (nil, nil): return false
-            }
-        }
+        let sortedSpaces = spaceKeys.sorted()
 
         return sortedSpaces.compactMap { spaceIndex in
             guard let records = recordsBySpace[spaceIndex], !records.isEmpty else { return nil }

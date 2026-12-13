@@ -63,7 +63,11 @@ struct LayoutStore: Sendable {
         let fileManager = FileManager.default
 
         if fileManager.fileExists(atPath: fileURL.path) {
-            return try decodeLibrary(at: fileURL, decoder: decoder)
+            var library = try decodeLibrary(at: fileURL, decoder: decoder)
+            if library.pruneUnattributedRecords() {
+                try? save(library)
+            }
+            return library
         }
 
         if fileManager.fileExists(atPath: legacyFileURL.path) {
@@ -93,7 +97,11 @@ struct LayoutStore: Sendable {
         if let realignMigrationURL,
            fileManager.fileExists(atPath: realignMigrationURL.path) {
             do {
-                let migrated = try decodeLibrary(at: realignMigrationURL, decoder: decoder)
+                var migrated = try decodeLibrary(at: realignMigrationURL, decoder: decoder)
+                migrated.pruneUnattributedRecords()
+                guard migrated.laptop != nil || !migrated.multiDisplay.isEmpty else {
+                    return nil
+                }
                 try? save(migrated)
                 return migrated
             } catch {

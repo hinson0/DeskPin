@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-13T03:06:00Z",
+  "title": "Design System: DeskPin",
+  "extensions": {
+    "colorMeta": {
+      "persimmon-action": {
+        "role": "primary",
+        "displayName": "柿红橙",
+        "canonical": "#E85A2A",
+        "tonalRamp": ["#4A1908", "#7A2B11", "#B23E18", "#E85A2A", "#F26B3A", "#F69570", "#FBD0BE", "#FFF2EB"]
+      },
+      "warm-paper-ground": {
+        "role": "neutral",
+        "displayName": "暖纸底面",
+        "canonical": "#F4EFE6",
+        "tonalRamp": ["#1C1917", "#272320", "#322C28", "#5E524A", "#9E9185", "#D6C7B4", "#ECE5D9", "#F4EFE6"]
+      },
+      "espresso-ink": {
+        "role": "neutral",
+        "displayName": "浓褐主字",
+        "canonical": "#2B241F",
+        "tonalRamp": ["#1C1917", "#2B241F", "#433A34", "#5E524A", "#7A6D63", "#A4998F", "#D6C7B4", "#F5F0E8"]
+      }
+    },
+    "typographyMeta": {
+      "brand-title": { "displayName": "Brand Title", "purpose": "窗口左上角 DeskPin 标识" },
+      "card-heading": { "displayName": "Card Heading", "purpose": "工作区左右主卡片标题" },
+      "body-row": { "displayName": "Body Row", "purpose": "应用列表名称与设置项主标题" },
+      "callout-control": { "displayName": "Callout Control", "purpose": "按钮、页签与分组小标题" },
+      "caption-metric": { "displayName": "Caption Metric", "purpose": "等宽分辨率、窗口计数与快捷键标注（≥11pt）" }
+    },
+    "shadows": [
+      {
+        "name": "toast-float",
+        "value": "0 4px 12px rgba(0, 0, 0, 0.12)",
+        "purpose": "底部悬浮轻提示胶囊的唯一投影层次（不叠描边）"
+      }
+    ],
+    "motion": [
+      {
+        "name": "spring-press",
+        "value": "spring(response: 0.22, dampingFraction: 0.82)",
+        "purpose": "按钮按压微缩与状态切换反馈"
+      },
+      {
+        "name": "hover-highlight",
+        "value": "ease-out 140ms",
+        "purpose": "屏幕分布画布与应用列表双向高亮联动"
+      }
+    ],
+    "breakpoints": [
+      { "name": "window-min", "value": "780x520" },
+      { "name": "window-default", "value": "860x568" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "唯一饱和暖橙行动按钮，用于保存当前桌面、恢复当前桌面与升级。",
+      "html": "<button class=\"ds-btn-primary\">保存桌面 1</button>",
+      "css": ".ds-btn-primary { background: #E85A2A; color: #FFFFFF; font: 600 13px/1.3 -apple-system, 'PingFang SC', sans-serif; padding: 8px 15px; border: none; border-radius: 10px; cursor: pointer; transition: opacity 0.15s, transform 0.18s; } .ds-btn-primary:hover { opacity: 0.92; } .ds-btn-primary:active { transform: scale(0.985); } .ds-btn-primary:disabled { background: #E8E1D6; color: #6D6158; cursor: not-allowed; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "暖沙底柔软次级按钮，用于清空触发、取消与检查更新。",
+      "html": "<button class=\"ds-btn-secondary\">清空桌面 2</button>",
+      "css": ".ds-btn-secondary { background: #F2ECE2; color: #2B241F; font: 500 13px/1.3 -apple-system, 'PingFang SC', sans-serif; padding: 8px 14px; border: 1px solid #E5DACB; border-radius: 10px; cursor: pointer; } .ds-btn-secondary:hover { background: #E9E1D4; }"
+    },
+    {
+      "name": "Space Switcher",
+      "kind": "nav",
+      "refersTo": "card-panel",
+      "description": "顶部圆角分段轨道，快速切换桌面 1 / 桌面 2 与设置页。",
+      "html": "<div class=\"ds-seg\"><span class=\"ds-seg-item\"><i class=\"ds-dot\"></i>桌面 1</span><span class=\"ds-seg-item ds-seg-active\">桌面 2 <b>7</b></span><span class=\"ds-seg-item\">设置</span></div>",
+      "css": ".ds-seg { display: inline-flex; gap: 3px; padding: 3px; background: #F2ECE2; border-radius: 11px; font: 500 12.5px/1.3 -apple-system, 'PingFang SC', sans-serif; } .ds-seg-item { display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border-radius: 8px; color: #5E524A; } .ds-seg-active { background: #FFFFFF; color: #2B241F; font-weight: 600; border: 1px solid #E5DACB; } .ds-seg-active b { color: #E85A2A; font-variant-numeric: tabular-nums; } .ds-dot { width: 6px; height: 6px; border-radius: 50%; background: #E85A2A; display: inline-block; }"
+    },
+    {
+      "name": "Pinned App Row",
+      "kind": "card",
+      "refersTo": "app-row",
+      "description": "分组展示已钉应用，支持悬停与左侧缩略屏幕双向高亮及一键移除。",
+      "html": "<div class=\"ds-app-row ds-app-hl\"><span class=\"ds-app-name\">Antigravity</span><span class=\"ds-app-meta\">1512×859</span></div>",
+      "css": ".ds-app-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 11px; border-radius: 10px; background: #F2ECE2; color: #2B241F; font: 500 13px/1.4 -apple-system, 'PingFang SC', sans-serif; } .ds-app-hl { background: #FFF2EB; border: 1px solid #F4B9A0; } .ds-app-meta { font-size: 11.5px; color: #E85A2A; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Proportional Screen Canvas",
+      "kind": "custom",
+      "refersTo": "card-panel",
+      "description": "按显示器真实长宽比与窗口坐标绘制的交互式双屏缩略分布图。",
+      "html": "<div class=\"ds-canvas\"><div class=\"ds-win-block\"><span>Antigravity</span><i class=\"ds-pin\"></i></div></div>",
+      "css": ".ds-canvas { width: 220px; height: 116px; padding: 8px; border-radius: 10px; background: #ECE5D9; border: 1px solid #E5DACB; position: relative; } .ds-win-block { height: 100%; border-radius: 7px; background: #FFF2EB; border: 1.5px solid #E85A2A; padding: 6px 8px; display: flex; justify-content: space-between; font: 600 11px/1.3 -apple-system, 'PingFang SC', sans-serif; color: #E85A2A; } .ds-pin { width: 6px; height: 6px; border-radius: 50%; background: #E85A2A; margin-top: 3px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "暖白卡片台（Warm Card Workbench）",
+    "overview": "DeskPin 的视觉语言围绕「一秒读懂空间归属、一步完成钉固动作」建立：温润纸白底面托起克制的纯白圆角卡片，把多显示器与多桌面（Space）的几何坐标翻译成触手可及的空间工作台。界面主动拒绝传统 macOS 系统设置的冷灰侧边栏套路，也彻底抛弃三层悬停套娃的盲盒式 NSMenu 下拉列表与令人困惑的「旧版」工程黑话。",
+    "keyCharacteristics": [
+      "暖纸白 / 深炭褐双外观自适应，无冷灰与蓝黑偏移",
+      "柿红橙唯一行动色，严格服务于主操作、当前选中与双向联动高亮",
+      "扁平双层结构（白卡 + 温暖凹槽/行条），不堆叠嵌套边框",
+      "全中文大白话标签配合等宽数字（monospacedDigit）呈现分辨率与窗口计数"
+    ],
+    "rules": [
+      {
+        "name": "The Action-Only Color Rule",
+        "body": "柿红橙只出现在用户能直接触发动作、当前已激活开关或正被双向高亮的元素上；一旦按钮处于禁用态，必须完全褪色为暖灰（#E8E1D6 / #342F2B）。",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do 坚持把柿红橙（#E85A2A / #F26B3A）留给真正可执行的行动、激活开关与双向高亮焦点。",
+      "Do 用纯中文大白话表达桌面与屏幕状态（如 MacBook 主屏、你在桌面 1 · 已连 2 块屏），分辨率始终格式化为无逗号的 1920×1080。",
+      "Do 在桌面切换、空状态与不可恢复场景下如实反映约束（例如当前不在目标桌面时直接提示切到该桌面后再恢复，禁用态彻底去色）。",
+      "Do 保持两块显示器缩略画布在 860×568 默认窗口内完整可见，零裁切、零滚动挤压。"
+    ],
+    "donts": [
+      "Don't 在界面里重新引入「通用（旧版）」或无桌面归属的模糊历史分组与提示横幅。",
+      "Don't 使用低于 11pt 的字号，或在暖沙底面上使用对比度不足 4.5:1 的浅灰文字。",
+      "Don't 在卡片内部再嵌套带边框的次级容器，也不要同时给同一元素叠加 1px 描边和柔和投影。",
+      "Don't 用手写伪开关或静态小圆点冒充可点击的原生 Toggle 开关，也不要使用 emoji 代替 SF Symbols。"
+    ]
+  }
+}

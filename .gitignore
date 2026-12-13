@@ -5,3 +5,8 @@
 dist/
 .env
 .vscode/
+.impeccable/mocks/
+.impeccable/questions/
+.impeccable/reference/
+.impeccable/review/
+.impeccable/config.local.json

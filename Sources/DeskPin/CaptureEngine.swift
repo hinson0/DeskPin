@@ -71,9 +71,11 @@ enum CaptureEngine {
         spaceIndex: Int? = nil
     ) throws -> CaptureSaveResult {
         let configuration = DisplayConfiguration.current()
-        let resolvedSpace = spaceIndex ?? SpaceDetector.currentDesktopSpaceIndex(
-            preferredDisplayUUID: configuration.builtIn?.info.uuid
-        )
+        let resolvedSpace = spaceIndex
+            ?? SpaceDetector.currentDesktopSpaceIndex(
+                preferredDisplayUUID: configuration.builtIn?.info.uuid
+            )
+            ?? 1
         let layout = try capture(configuration: configuration, spaceIndex: resolvedSpace)
         var library = try store.load(builtIn: configuration.builtIn?.info) ?? LayoutLibrary()
         let slot = library.merge(layout, spaceIndex: resolvedSpace, for: configuration)

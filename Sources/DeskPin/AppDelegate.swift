@@ -3,24 +3,22 @@ import Carbon
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private final class SavedAppRemovalTarget: NSObject {
-        let bundleID: String
-        let spaceIndex: Int?
-
-        init(bundleID: String, spaceIndex: Int?) {
-            self.bundleID = bundleID
-            self.spaceIndex = spaceIndex
-        }
-    }
-
     private var statusItem: NSStatusItem!
+    private var contextMenu: NSMenu!
     private var restoreHotKey: GlobalHotKey?
     private var saveHotKey: GlobalHotKey?
     private var permissionTimer: Timer?
     private var iconResetWorkItem: DispatchWorkItem?
     private var displayWatcher: DisplayChangeWatcher?
+    private var spaceObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
+
     private let store = LayoutStore()
     private let updateManager = UpdateManager()
+    private let viewModel = DeskPinViewModel()
+    private var mainWindowController: MainWindowController?
+
+    private var currentStatusBarSpaceIndex: Int?
 
     private let restoreHotKeyDisplay = "⌃⌥⌘R"
     private let saveHotKeyDisplay = "⌃⌥⌘S"
@@ -36,21 +34,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        wireViewModel()
         configureStatusItem()
+        configureMainWindow()
         configureHotKeys()
         configureDisplayWatcher()
+        configureEnvironmentObservers()
         configureUpdater()
+
+        refreshViewModel(preferCurrentSpace: true)
+
         if AXPermission.isTrusted {
             showBaseIcon()
         } else {
             promptForPermission()
         }
+
+        mainWindowController?.showAndFocus()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openMainWindow()
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
         iconResetWorkItem?.cancel()
         displayWatcher?.stop()
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+        }
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
+    }
+
+    // MARK: - Setup
+
+    private func wireViewModel() {
+        viewModel.onRefreshRequested = { [weak self] in
+            self?.refreshViewModel(preferCurrentSpace: false)
+        }
+        viewModel.onSaveCurrentSpace = { [weak self] in
+            self?.saveLayout()
+        }
+        viewModel.onRestoreCurrentSpace = { [weak self] in
+            self?.restoreShortcutTarget()
+        }
+        viewModel.onRestoreLaptop = { [weak self] in
+            self?.restoreLaptop()
+        }
+        viewModel.onRestoreMultiDisplay = { [weak self] in
+            self?.restoreMultiDisplay()
+        }
+        viewModel.onRemoveApp = { [weak self] bundleID, spaceIndex in
+            self?.removeSavedApp(bundleID: bundleID, spaceIndex: spaceIndex)
+        }
+        viewModel.onClearSpace = { [weak self] spaceIndex in
+            self?.clearSpaceLayout(spaceIndex)
+        }
+        viewModel.onClearLaptopSlot = { [weak self] in
+            self?.clearLaptopSlot()
+        }
+        viewModel.onClearMultiDisplaySlot = { [weak self] key in
+            self?.clearMultiDisplaySlot(key: key)
+        }
+        viewModel.onToggleAutoRestore = { [weak self] in
+            self?.toggleAutoRestore()
+        }
+        viewModel.onToggleSpaceAutoRestore = { [weak self] in
+            self?.toggleSpaceAutoRestore()
+        }
+        viewModel.onToggleLoginItem = { [weak self] in
+            self?.toggleLogin()
+        }
+        viewModel.onSetShortcutTarget = { [weak self] target in
+            self?.setShortcutTarget(target)
+        }
+        viewModel.onGrantAccessibility = { [weak self] in
+            self?.promptForPermission()
+        }
+        viewModel.onCheckForUpdates = { [weak self] in
+            self?.checkForUpdates()
+        }
+        viewModel.onInstallUpdate = { [weak self] in
+            self?.installUpdate()
+        }
+        viewModel.onOpenReleasePage = { [weak self] in
+            self?.openReleasePage()
+        }
+    }
+
+    private func configureMainWindow() {
+        mainWindowController = MainWindowController(viewModel: viewModel) { [weak self] in
+            self?.refreshViewModel(preferCurrentSpace: false)
+        }
     }
 
     private func configureStatusItem() {
@@ -60,8 +139,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
-        statusItem.menu = menu
+        contextMenu = menu
+
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(handleStatusItemClick(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.imagePosition = .imageOnly
+        }
         showBaseIcon()
+        updateStatusBarSpaceBadge(
+            SpaceDetector.currentDesktopSpaceIndex(
+                preferredDisplayUUID: DisplayConfiguration.current().builtIn?.info.uuid
+            )
+        )
     }
 
     private func configureHotKeys() {
@@ -98,12 +189,149 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         displayWatcher = watcher
     }
 
+    private func configureEnvironmentObservers() {
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshViewModel(preferCurrentSpace: true)
+            }
+        }
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshViewModel(preferCurrentSpace: false)
+            }
+        }
+    }
+
     private func configureUpdater() {
         updateManager.onStateChange = { [weak self] in
             self?.refreshUpdateTooltip()
+            self?.refreshViewModel(preferCurrentSpace: false)
         }
         updateManager.checkOnLaunchIfNeeded()
     }
+
+    // MARK: - Status Item Click & Minimal Context Menu
+
+    @objc private func handleStatusItemClick(_ sender: AnyObject?) {
+        guard let event = NSApp.currentEvent else {
+            openMainWindow()
+            return
+        }
+        let isRightClick = event.type == .rightMouseUp
+            || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
+
+        if isRightClick {
+            rebuildContextMenu(contextMenu)
+            statusItem.menu = contextMenu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            refreshViewModel(preferCurrentSpace: true)
+            mainWindowController?.toggleVisibility()
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        rebuildContextMenu(menu)
+    }
+
+    private func rebuildContextMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let configuration = DisplayConfiguration.current()
+        let trusted = AXPermission.isTrusted
+        let library = loadLibrary(configuration: configuration)
+        let currentSpace = SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: configuration.builtIn?.info.uuid
+        )
+
+        menu.addItem(actionItem("打开 DeskPin 主窗口", #selector(openMainWindow)))
+        menu.addItem(.separator())
+
+        let saveTitle = currentSpace.map { "保存桌面 \($0) 布局" } ?? "保存当前桌面布局"
+        let saveItem = actionItem(saveTitle, #selector(saveLayout))
+        setHotKeyBadge(on: saveItem, key: "s")
+        saveItem.isEnabled = trusted
+        menu.addItem(saveItem)
+
+        let restoreItem = actionItem("恢复当前布局", #selector(restoreShortcutAction))
+        setHotKeyBadge(on: restoreItem, key: "r")
+        restoreItem.isEnabled = trusted && library != nil
+        menu.addItem(restoreItem)
+
+        menu.addItem(.separator())
+        addUpdateItems(to: menu)
+        menu.addItem(NSMenuItem(
+            title: "退出 DeskPin",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        ))
+    }
+
+    private func addUpdateItems(to menu: NSMenu) {
+        let version = updateManager.currentVersionString
+        switch updateManager.state {
+        case .idle:
+            menu.addItem(actionItem("检查更新 (v\(version))", #selector(checkForUpdates)))
+        case .checking:
+            let item = NSMenuItem(title: "正在检查更新…", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        case .upToDate:
+            menu.addItem(actionItem("已是最新版本 (v\(version))", #selector(checkForUpdates)))
+        case .available(let update):
+            menu.addItem(actionItem("升级到 \(update.tagName)（立即更新）", #selector(installUpdate)))
+        case .downloading:
+            let item = NSMenuItem(title: "正在下载更新…", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        case .installing:
+            let item = NSMenuItem(title: "正在替换并重启…", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        case .failed:
+            menu.addItem(actionItem("检查更新失败（重试）", #selector(checkForUpdates)))
+        }
+    }
+
+    // MARK: - ViewModel Synchronization
+
+    private func refreshViewModel(preferCurrentSpace: Bool) {
+        let configuration = DisplayConfiguration.current()
+        let currentSpace = SpaceDetector.currentDesktopSpaceIndex(
+            preferredDisplayUUID: configuration.builtIn?.info.uuid
+        )
+        var loadedLibrary: LayoutLibrary?
+        var loadError: String?
+        do {
+            loadedLibrary = try store.load(builtIn: configuration.builtIn?.info) ?? LayoutLibrary()
+        } catch {
+            loadError = error.localizedDescription
+        }
+
+        viewModel.applySnapshot(
+            trusted: AXPermission.isTrusted,
+            configuration: configuration,
+            library: loadedLibrary,
+            loadError: loadError,
+            currentSpaceIndex: currentSpace,
+            loginItemEnabled: LoginItem.isEnabled,
+            updateState: updateManager.state,
+            currentVersion: updateManager.currentVersionString,
+            preferCurrentSpace: preferCurrentSpace
+        )
+        updateStatusBarSpaceBadge(currentSpace)
+    }
+
+    // MARK: - Auto Restore Coordinator
 
     private func handleCoordinatorAction(
         _ action: AutoRestoreCoordinator.Action
@@ -156,8 +384,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
     }
 
-    /// The saved library, a fresh one when none exists, or nil when
-    /// `layouts.json` is unreadable.
     private func loadLibrary(
         configuration: DisplayConfiguration = .current()
     ) -> LayoutLibrary? {
@@ -166,12 +392,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Actions
 
+    @objc private func openMainWindow() {
+        refreshViewModel(preferCurrentSpace: true)
+        mainWindowController?.showAndFocus()
+    }
+
     @objc private func restoreLaptop() {
         restoreCurrentSpace(target: .laptop)
     }
 
     @objc private func restoreMultiDisplay() {
         restoreCurrentSpace(target: .multiDisplay)
+    }
+
+    @objc private func restoreShortcutAction() {
+        restoreShortcutTarget()
     }
 
     private func restoreShortcutTarget() {
@@ -184,7 +419,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let spaceLocation = SpaceDetector.currentSpaceLocation(
             preferredDisplayUUID: configuration.builtIn?.info.uuid
         )
-        _ = restore(target: target, spaceLocation: spaceLocation, preloadedConfiguration: configuration)
+        let report = restore(
+            target: target,
+            spaceLocation: spaceLocation,
+            preloadedConfiguration: configuration
+        )
+        if let report {
+            if !report.applied {
+                viewModel.showToast(report.reasons.first ?? "当前桌面尚未保存布局", kind: .warning)
+            } else if report.failed > 0 {
+                viewModel.showToast(report.summary, kind: .warning)
+            } else {
+                viewModel.showToast("已恢复 \(report.restored) 个窗口", kind: .success)
+            }
+        }
+        refreshViewModel(preferCurrentSpace: false)
     }
 
     @discardableResult
@@ -265,79 +514,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             let spaceLabel = result.spaceIndex.map { "桌面 \($0)" } ?? "当前桌面"
             statusItem.button?.toolTip =
-                "DeskPin — 已保存\(spaceLabel)（捕获 \(result.capturedWindowCount) 个窗口，" +
-                "共保留 \(result.totalWindowCount) 个窗口 · \(result.slot.feedbackDescription)）"
+                "DeskPin — 已保存\(spaceLabel)（捕获 \(result.capturedWindowCount) 个窗口）"
+            refreshViewModel(preferCurrentSpace: true)
+            viewModel.showToast("已保存\(spaceLabel)（\(result.capturedWindowCount) 个窗口）", kind: .success)
         } catch {
             showFailure(
                 description: "无法保存布局",
                 tooltip: "保存失败：\(error.localizedDescription)"
             )
+            viewModel.showToast("保存失败：\(error.localizedDescription)", kind: .warning)
             return
         }
         scheduleBaseIconReset(preserveTooltip: true)
     }
 
-    @objc private func removeSavedApp(_ sender: NSMenuItem) {
-        guard let target = sender.representedObject as? SavedAppRemovalTarget else { return }
+    private func removeSavedApp(bundleID: String, spaceIndex: Int) {
         let configuration = DisplayConfiguration.current()
         if updateLibrary(failureDescription: "移除应用", configuration: configuration, { library in
             library.removeApp(
-                bundleID: target.bundleID,
-                spaceIndex: target.spaceIndex,
+                bundleID: bundleID,
+                spaceIndex: spaceIndex,
                 for: configuration
             )
         }) {
             statusItem.button?.toolTip = "DeskPin — 已移除应用记录"
             scheduleBaseIconReset(preserveTooltip: true)
+            refreshViewModel(preferCurrentSpace: false)
+            viewModel.showToast("已从桌面 \(spaceIndex) 移除应用", kind: .info)
         }
     }
 
-    @objc private func clearCurrentSpaceLayout(_ sender: NSMenuItem) {
-        guard let space = sender.representedObject as? Int else { return }
+    private func clearSpaceLayout(_ space: Int) {
         let configuration = DisplayConfiguration.current()
-        if updateLibrary(failureDescription: "清空当前桌面布局", configuration: configuration, { library in
+        if updateLibrary(failureDescription: "清空桌面布局", configuration: configuration, { library in
             library.clearSpace(space, for: configuration)
         }) {
             statusItem.button?.toolTip = "DeskPin — 已清空桌面 \(space) 布局"
             scheduleBaseIconReset(preserveTooltip: true)
+            refreshViewModel(preferCurrentSpace: false)
+            viewModel.showToast("已清空桌面 \(space) 布局", kind: .info)
         }
     }
 
-    @objc private func clearCurrentLayout() {
-        let configuration = DisplayConfiguration.current()
-        if updateLibrary(failureDescription: "清空全部布局", configuration: configuration, { library in
-            library.clearLayout(for: configuration)
+    private func clearLaptopSlot() {
+        if updateLibrary(failureDescription: "清空仅主屏布局", { library in
+            library.clearLaptopSlot()
         }) {
-            statusItem.button?.toolTip = "DeskPin — 已清空全部布局"
-            scheduleBaseIconReset(preserveTooltip: true)
+            refreshViewModel(preferCurrentSpace: false)
+            viewModel.showToast("已清空仅主屏布局", kind: .info)
         }
     }
 
-    @objc private func setShortcutTarget(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let target = ShortcutTarget(rawValue: raw) else { return }
-        updateLibrary(failureDescription: "修改快捷键目标") {
+    private func clearMultiDisplaySlot(key: String) {
+        if updateLibrary(failureDescription: "清空外接屏布局", { library in
+            library.clearMultiDisplaySlot(forKey: key)
+        }) {
+            refreshViewModel(preferCurrentSpace: false)
+            viewModel.showToast("已清空所选屏幕组合布局", kind: .info)
+        }
+    }
+
+    private func setShortcutTarget(_ target: ShortcutTarget) {
+        if updateLibrary(failureDescription: "修改快捷键目标", {
             $0.shortcutTarget = target
             return true
+        }) {
+            refreshViewModel(preferCurrentSpace: false)
         }
     }
 
-    @objc private func toggleAutoRestore() {
-        updateLibrary(failureDescription: "切换显示器自动恢复") {
+    private func toggleAutoRestore() {
+        if updateLibrary(failureDescription: "切换显示器自动恢复", {
             $0.autoRestore.toggle()
             return true
+        }) {
+            refreshViewModel(preferCurrentSpace: false)
         }
     }
 
-    @objc private func toggleSpaceAutoRestore() {
-        updateLibrary(failureDescription: "切换桌面自动恢复") {
+    private func toggleSpaceAutoRestore() {
+        if updateLibrary(failureDescription: "切换桌面自动恢复", {
             $0.autoRestoreOnSpaceChange.toggle()
             return true
+        }) {
+            refreshViewModel(preferCurrentSpace: false)
         }
     }
 
-    /// Load, mutate, save. A load error aborts without saving, so an
-    /// unreadable `layouts.json` is never overwritten.
     @discardableResult
     private func updateLibrary(
         failureDescription: String,
@@ -353,6 +616,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 description: "无法读取布局文件",
                 tooltip: "\(failureDescription)失败：\(error.localizedDescription)"
             )
+            viewModel.showToast("\(failureDescription)失败：\(error.localizedDescription)", kind: .warning)
             return false
         }
         guard mutate(&library) else { return false }
@@ -364,11 +628,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 description: "无法保存布局文件",
                 tooltip: "\(failureDescription)失败：\(error.localizedDescription)"
             )
+            viewModel.showToast("\(failureDescription)失败：\(error.localizedDescription)", kind: .warning)
             return false
         }
     }
 
-    @objc private func toggleLogin() {
+    private func toggleLogin() {
         let enabling = !LoginItem.isEnabled
         do {
             try LoginItem.setEnabled(enabling)
@@ -377,15 +642,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 description: "无法更改开机自启动",
                 tooltip: "开机自启动设置失败：\(error.localizedDescription)"
             )
+            viewModel.showToast("开机自启动设置失败：\(error.localizedDescription)", kind: .warning)
             return
         }
         if enabling && LoginItem.requiresApproval {
             LoginItem.openSystemSettings()
         }
-    }
-
-    @objc private func grantAccessibility() {
-        promptForPermission()
+        refreshViewModel(preferCurrentSpace: false)
     }
 
     @objc private func checkForUpdates() {
@@ -396,255 +659,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateManager.installAvailableUpdate()
     }
 
-    @objc private func openReleasePage() {
+    private func openReleasePage() {
         updateManager.openReleasePage()
     }
 
-    // MARK: - Menu
-
-    private struct MenuState {
-        var trusted: Bool
-        var configuration: DisplayConfiguration
-        var library: LayoutLibrary?
-        var currentSpaceIndex: Int?
-
-        var multiDisplayLayout: Layout? {
-            guard let library else { return nil }
-            if case .multiDisplay(_, let layout) = RestoreEngine.select(
-                target: .multiDisplay,
-                library: library,
-                configuration: configuration
-            ) {
-                return layout
-            }
-            return nil
-        }
-
-        var savedAppGroups: [SavedSpaceGroup] {
-            library?.savedAppGroups(for: configuration) ?? []
-        }
-
-        var canRestoreLaptop: Bool {
-            trusted && library?.laptop != nil && configuration.builtIn != nil
-        }
-        var canRestoreMultiDisplay: Bool { trusted && multiDisplayLayout != nil }
-        var autoRestore: Bool { library?.autoRestore ?? false }
-        var autoRestoreOnSpaceChange: Bool { library?.autoRestoreOnSpaceChange ?? false }
-
-        /// Which restore item carries the ⌃⌥⌘R badge.
-        var shortcutRestoresMultiDisplay: Bool {
-            switch library?.shortcutTarget ?? .connectedDisplays {
-            case .laptop: return false
-            case .multiDisplay: return true
-            case .connectedDisplays: return multiDisplayLayout != nil
-            }
-        }
-    }
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let configuration = DisplayConfiguration.current()
-        let state = MenuState(
-            trusted: AXPermission.isTrusted,
-            configuration: configuration,
-            library: loadLibrary(configuration: configuration),
-            currentSpaceIndex: SpaceDetector.currentDesktopSpaceIndex(
-                preferredDisplayUUID: configuration.builtIn?.info.uuid
-            )
-        )
-
-        if !state.trusted {
-            menu.addItem(actionItem(
-                "授权辅助功能权限…",
-                #selector(grantAccessibility)
-            ))
-            menu.addItem(.separator())
-        }
-
-        addActionItems(to: menu, state: state)
-        menu.addItem(.separator())
-        menu.addItem(savedAppsItem(state: state))
-        menu.addItem(shortcutTargetItem(state: state))
-        menu.addItem(.separator())
-
-        for line in statusLines(state: state) {
-            let info = NSMenuItem(title: line, action: nil, keyEquivalent: "")
-            info.isEnabled = false
-            menu.addItem(info)
-        }
-
-        let autoRestore = actionItem(
-            "显示器变化时自动恢复",
-            #selector(toggleAutoRestore)
-        )
-        autoRestore.state = state.autoRestore ? .on : .off
-        autoRestore.isEnabled = state.library != nil
-        menu.addItem(autoRestore)
-
-        let spaceRestore = actionItem(
-            "切换桌面时自动恢复",
-            #selector(toggleSpaceAutoRestore)
-        )
-        spaceRestore.state = state.autoRestoreOnSpaceChange ? .on : .off
-        spaceRestore.isEnabled = state.library != nil
-        menu.addItem(spaceRestore)
-
-        let login = actionItem("开机自启动", #selector(toggleLogin))
-        login.state = LoginItem.isEnabled ? .on : .off
-        menu.addItem(login)
-
-        menu.addItem(.separator())
-        addUpdateItems(to: menu)
-        menu.addItem(NSMenuItem(
-            title: "退出 DeskPin",
-            action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: "q"
-        ))
-    }
-
-    private func addActionItems(to menu: NSMenu, state: MenuState) {
-        let laptop = actionItem("恢复主屏布局", #selector(restoreLaptop))
-        laptop.isEnabled = state.canRestoreLaptop
-        let multi = actionItem("恢复多屏布局", #selector(restoreMultiDisplay))
-        multi.isEnabled = state.canRestoreMultiDisplay
-        setHotKeyBadge(on: state.shortcutRestoresMultiDisplay ? multi : laptop, key: "r")
-
-        let saveTitle = state.currentSpaceIndex.map { "保存桌面 \($0) 布局" } ?? "保存当前布局"
-        let save = actionItem(saveTitle, #selector(saveLayout))
-        setHotKeyBadge(on: save, key: "s")
-        save.isEnabled = state.trusted
-
-        [laptop, multi, save].forEach(menu.addItem)
-    }
-
-    private func savedAppsItem(state: MenuState) -> NSMenuItem {
-        let groups = state.savedAppGroups
-        let totalCount = groups.reduce(0) { $0 + $1.apps.count }
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
-
-        if groups.isEmpty {
-            let empty = NSMenuItem(title: "当前显示器组合暂无已保存应用", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            submenu.addItem(empty)
-        } else {
-            for (groupOffset, group) in groups.enumerated() {
-                if groupOffset > 0 {
-                    submenu.addItem(.separator())
-                }
-                let headerTitle: String
-                if let idx = group.spaceIndex {
-                    let suffix = (idx == state.currentSpaceIndex) ? "（当前）" : ""
-                    headerTitle = "── 桌面 \(idx)\(suffix) ──"
-                } else {
-                    headerTitle = "── 通用（旧版） ──"
-                }
-                let header = NSMenuItem(title: headerTitle, action: nil, keyEquivalent: "")
-                header.isEnabled = false
-                submenu.addItem(header)
-
-                for app in group.apps {
-                    let title = "\(app.displaySummary) · \(app.appName)（\(app.windowCount) 窗口）"
-                    let appItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                    let appSubmenu = NSMenu()
-                    appSubmenu.autoenablesItems = false
-                    let removeItem = actionItem("移除「\(app.appName)」", #selector(removeSavedApp(_:)))
-                    removeItem.representedObject = SavedAppRemovalTarget(
-                        bundleID: app.bundleID,
-                        spaceIndex: app.spaceIndex
-                    )
-                    appSubmenu.addItem(removeItem)
-                    appItem.submenu = appSubmenu
-                    submenu.addItem(appItem)
-                }
-            }
-
-            submenu.addItem(.separator())
-            if let currentSpace = state.currentSpaceIndex,
-               groups.contains(where: { $0.spaceIndex == currentSpace }) {
-                let clearSpaceItem = actionItem(
-                    "清空当前桌面布局（桌面 \(currentSpace)）",
-                    #selector(clearCurrentSpaceLayout(_:))
-                )
-                clearSpaceItem.representedObject = currentSpace
-                submenu.addItem(clearSpaceItem)
-            }
-            submenu.addItem(actionItem("清空全部布局", #selector(clearCurrentLayout)))
-        }
-
-        let parent = NSMenuItem(title: "已保存的应用 (\(totalCount))", action: nil, keyEquivalent: "")
-        parent.submenu = submenu
-        parent.isEnabled = state.library != nil
-        return parent
-    }
-
-    private func shortcutTargetItem(state: MenuState) -> NSMenuItem {
-        let current = state.library?.shortcutTarget ?? .connectedDisplays
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
-        for target in [ShortcutTarget.connectedDisplays, .laptop, .multiDisplay] {
-            let item = actionItem(target.menuTitle, #selector(setShortcutTarget(_:)))
-            item.representedObject = target.rawValue
-            item.state = target == current ? .on : .off
-            submenu.addItem(item)
-        }
-        let parent = NSMenuItem(title: "快捷键目标", action: nil, keyEquivalent: "")
-        parent.submenu = submenu
-        parent.isEnabled = state.library != nil
-        return parent
-    }
-
-    private func addUpdateItems(to menu: NSMenu) {
-        let version = updateManager.currentVersionString
-        switch updateManager.state {
-        case .idle:
-            menu.addItem(actionItem("检查更新 (v\(version))", #selector(checkForUpdates)))
-        case .checking:
-            let item = NSMenuItem(title: "正在检查更新…", action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            menu.addItem(item)
-        case .upToDate:
-            menu.addItem(actionItem("已是最新版本 (v\(version)) · 重新检查", #selector(checkForUpdates)))
-        case .available(let update):
-            menu.addItem(actionItem("升级到 \(update.tagName)（立即更新）", #selector(installUpdate)))
-            menu.addItem(actionItem("查看 \(update.tagName) 发布说明", #selector(openReleasePage)))
-            menu.addItem(actionItem("重新检查更新", #selector(checkForUpdates)))
-        case .downloading:
-            let item = NSMenuItem(title: "正在下载更新…", action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            menu.addItem(item)
-        case .installing:
-            let item = NSMenuItem(title: "正在替换并重启…", action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            menu.addItem(item)
-        case .failed(let reason):
-            menu.addItem(actionItem("检查更新失败（点此重试）", #selector(checkForUpdates)))
-            let detail = NSMenuItem(title: "原因：\(reason)", action: nil, keyEquivalent: "")
-            detail.isEnabled = false
-            menu.addItem(detail)
-        }
-    }
-
-    private func statusLines(state: MenuState) -> [String] {
-        guard let library = state.library else {
-            return ["布局配置文件无法读取"]
-        }
-        let laptopLine = library.laptop.map {
-            "主屏单屏布局：已保存 \(formattedDate($0.savedAt))"
-        } ?? "主屏单屏布局：未保存"
-
-        let count = state.configuration.externalCount
-        let connectedLine: String
-        if state.configuration.isLaptopOnly {
-            connectedLine = "当前显示器：仅主屏"
-        } else {
-            let prefix = "外接屏 (\(count) 台)"
-            connectedLine = state.multiDisplayLayout.map {
-                "\(prefix)：已保存 \(formattedDate($0.savedAt))"
-            } ?? "\(prefix)：未保存"
-        }
-        return [laptopLine, connectedLine]
-    }
+    // MARK: - Helpers
 
     private func actionItem(_ title: String, _ action: Selector) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -652,24 +671,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    /// Display-only: the Carbon hotkey does the real work.
     private func setHotKeyBadge(on item: NSMenuItem, key: String) {
         item.keyEquivalent = key
         item.keyEquivalentModifierMask = [.control, .option, .command]
     }
 
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "M月d日 HH:mm"
-        return formatter
-    }()
-
-    private func formattedDate(_ date: Date) -> String {
-        Self.dateFormatter.string(from: date)
-    }
-
-    // MARK: - Permission onboarding
+    // MARK: - Permission Onboarding
 
     private func promptForPermission() {
         _ = AXPermission.ensureTrusted()
@@ -692,14 +699,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionTimer?.invalidate()
         permissionTimer = nil
         showBaseIcon()
+        refreshViewModel(preferCurrentSpace: false)
+        viewModel.showToast("辅助功能权限已开启", kind: .success)
     }
 
-    // MARK: - Icon feedback
+    // MARK: - Icon Feedback
 
     private func refreshUpdateTooltip() {
         switch updateManager.state {
         case .available(let update):
-            statusItem.button?.toolTip = "DeskPin — 发现新版本 \(update.tagName)，点开菜单即可升级"
+            statusItem.button?.toolTip = "DeskPin — 发现新版本 \(update.tagName)，点开即可升级"
         case .failed(let message):
             statusItem.button?.toolTip = "DeskPin — \(message)"
         case .upToDate:
@@ -720,6 +729,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: workItem)
     }
 
+    private func updateStatusBarSpaceBadge(_ spaceIndex: Int?) {
+        currentStatusBarSpaceIndex = spaceIndex
+        guard let button = statusItem?.button else { return }
+        if let attributed = MenuBarSpaceBadge.attributedTitle(for: spaceIndex) {
+            button.attributedTitle = attributed
+            button.imagePosition = .imageLeading
+        } else {
+            button.attributedTitle = NSAttributedString()
+            button.title = ""
+            button.imagePosition = .imageOnly
+        }
+    }
+
     private func showBaseIcon(preserveTooltip: Bool = false) {
         if let icon = Self.baseMenuBarIcon {
             statusItem.button?.image = icon
@@ -732,7 +754,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !preserveTooltip {
             statusItem.button?.toolTip =
-                "DeskPin（桌钉）— 恢复 \(restoreHotKeyDisplay)，保存 \(saveHotKeyDisplay)"
+                "DeskPin（桌钉）— 左键打开主窗口，右键快捷操作（\(restoreHotKeyDisplay) / \(saveHotKeyDisplay)）"
         }
     }
 
@@ -784,8 +806,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return image
     }
 
-    /// Warning icon now; the icon resets to base after 0.8s but the tooltip
-    /// stays until the next feedback change.
     private func showFailure(description: String, tooltip: String) {
         showIcon(symbol: "exclamationmark.triangle", description: description)
         statusItem.button?.toolTip = "DeskPin — \(tooltip)"
@@ -801,21 +821,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             systemSymbolName: symbol,
             accessibilityDescription: description
         )
-        let resolvedConfig = configuration ?? Self.feedbackIconSymbolConfig
-        let image = base?.withSymbolConfiguration(resolvedConfig) ?? base
+        let image = base?.withSymbolConfiguration(configuration ?? Self.feedbackIconSymbolConfig) ?? base
         image?.isTemplate = true
         statusItem.button?.image = image
     }
 }
 
-// MARK: - Display strings
-
 private extension ShortcutTarget {
     var menuTitle: String {
         switch self {
-        case .connectedDisplays: return "自动检测"
-        case .laptop: return "主屏布局"
-        case .multiDisplay: return "多屏布局"
+        case .connectedDisplays: "自动（按当前外接显示器）"
+        case .laptop: "仅主屏布局"
+        case .multiDisplay: "仅多屏布局"
         }
     }
 }
@@ -823,10 +840,27 @@ private extension ShortcutTarget {
 private extension SaveSlot {
     var feedbackDescription: String {
         switch self {
-        case .laptop:
-            return "主屏布局"
-        case .multiDisplay(let count):
-            return "\(count) 台外接屏布局"
+        case .laptop: "主屏布局"
+        case .multiDisplay(let count): "多屏布局（\(count) 台外接屏）"
         }
+    }
+}
+
+enum MenuBarSpaceBadge {
+    static func labelText(for spaceIndex: Int?) -> String? {
+        guard let spaceIndex, spaceIndex > 0 else { return nil }
+        return "\u{2009}\(spaceIndex)"
+    }
+
+    static func attributedTitle(for spaceIndex: Int?) -> NSAttributedString? {
+        guard let text = labelText(for: spaceIndex) else { return nil }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
+        return NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .baselineOffset: -0.5,
+            ]
+        )
     }
 }

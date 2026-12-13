@@ -21,4 +21,5 @@ swift test --disable-sandbox
 - `Sources/DeskPin/DisplayChangeWatcher.swift`：监听屏幕参数变化（1.5s 防抖）、锁屏/解锁通知和 `NSWorkspace.activeSpaceDidChangeNotification`。
 - `Sources/DeskPin/RestoreEngine.swift` / `CaptureEngine.swift` / `WindowEnumerator.swift` / `AXWindow.swift`：窗口捕获与 AXUIElement 坐标还原。
 - `Sources/DeskPin/UpdateManager.swift`：基于 GitHub Releases (`hinson0/DeskPin`) 的版本检查、包校验与同卷原子替换重启。
-- `Sources/DeskPin/AppDelegate.swift` / `main.swift`：全中文菜单栏 UI 与 CLI 入口。
+- `Sources/DeskPin/UI/`：原生 SwiftUI「暖白卡片台」独立主窗口（`DeskPinTheme.swift`、`DeskPinViewModel.swift`、`ScreenMapView.swift`、`DeskPinMainView.swift`、`MainWindowController.swift`），支持浅/深色自适应、双屏比例联动预览与跨桌面就地弹出。
+- `Sources/DeskPin/AppDelegate.swift` / `main.swift`：菜单栏常驻图标（右侧实时显示桌面编号、左键呼出主窗口、右键快捷菜单）与 CLI 入口。
